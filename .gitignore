@@ -8,3 +8,6 @@ tiles_output/
 stitched_output/
 roi_crops/
 .test_output/
+
+# 本地用户配置
+config.json
