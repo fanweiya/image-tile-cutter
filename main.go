@@ -35,7 +35,7 @@ import (
 //go:embed icon.png
 var appIconPNG []byte
 
-const appVersion = "0.2.0"
+const appVersion = "0.2.1"
 
 // Tab identifiers
 const (
@@ -286,7 +286,7 @@ func (app *CutterApp) buildTrayMenu() *mygo.Menu {
 				if app.tray != nil {
 					app.tray.Destroy()
 				}
-				mygo.App.Exit(0)
+				mygo.App.Quit()
 			},
 		},
 	})
