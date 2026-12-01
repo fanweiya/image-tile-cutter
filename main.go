@@ -24,6 +24,8 @@ import (
 	"github.com/egoist/mygo/plugins/updater"
 	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
+	"github.com/josexy/nuxt-ui-go/icons/lucide"
+	nui "github.com/josexy/nuxt-ui-go/ui"
 	_ "golang.org/x/image/bmp"
 	xdraw "golang.org/x/image/draw"
 	_ "golang.org/x/image/tiff"
@@ -33,7 +35,7 @@ import (
 //go:embed icon.png
 var appIconPNG []byte
 
-const appVersion = "0.1.5"
+const appVersion = "0.2.0"
 
 // Tab identifiers
 const (
@@ -161,6 +163,75 @@ type CutterApp struct {
 	panLastY float32
 	showHelp bool
 	dpiScale float64
+
+	// NuxtUI 主题与组件状态，跨窗口重建保留。
+	nuConfig     nui.AppConfig
+	navTab       string
+	selectStates map[string]*nui.SelectState[string]
+}
+
+func (app *CutterApp) selectState(id string) *nui.SelectState[string] {
+	if state, ok := app.selectStates[id]; ok {
+		return state
+	}
+	state := &nui.SelectState[string]{}
+	app.selectStates[id] = state
+	return state
+}
+
+func (app *CutterApp) initSelectOptions() {
+	app.selectState("sliceMode").SetOptions([]nui.Option[string]{
+		{Value: "滑动窗口切分", Label: "滑动窗口切分"},
+		{Value: "等分网格切分", Label: "等分网格切分"},
+	})
+	app.selectState("stepSize").SetOptions([]nui.Option[string]{
+		{Value: "1", Label: "1"}, {Value: "8", Label: "8"}, {Value: "16", Label: "16"},
+		{Value: "32", Label: "32"}, {Value: "64", Label: "64"}, {Value: "128", Label: "128"},
+	})
+	app.selectState("overlapUnit").SetOptions([]nui.Option[string]{
+		{Value: "像素 (px)", Label: "像素 (px)"}, {Value: "百分比 (%)", Label: "百分比 (%)"},
+	})
+	app.selectState("edgeMode").SetOptions([]nui.Option[string]{
+		{Value: "回溯对齐 (保持尺寸)", Label: "回溯对齐 (保持尺寸)"},
+		{Value: "填充补全 (固定尺寸)", Label: "填充补全 (固定尺寸)"},
+		{Value: "丢弃边缘 (忽略余量)", Label: "丢弃边缘 (忽略余量)"},
+		{Value: "保留实际 (不规则尺寸)", Label: "保留实际 (不规则尺寸)"},
+	})
+	app.selectState("outputFormat").SetOptions([]nui.Option[string]{
+		{Value: "PNG", Label: "PNG"}, {Value: "JPG", Label: "JPG"},
+	})
+	app.selectState("manualOutputFormat").SetOptions([]nui.Option[string]{
+		{Value: "PNG", Label: "PNG"}, {Value: "JPG", Label: "JPG"},
+	})
+	app.selectState("strokeMode").SetOptions([]nui.Option[string]{
+		{Value: "保留框内", Label: "保留框内"}, {Value: "排除框内", Label: "排除框内"},
+	})
+	app.selectState("roiShape").SetOptions([]nui.Option[string]{
+		{Value: "矩形框选", Label: "矩形框选"}, {Value: "任意多边形/套索", Label: "任意多边形/套索"},
+	})
+	app.selectState("manualRoiShape").SetOptions([]nui.Option[string]{
+		{Value: "矩形框选", Label: "矩形框选"}, {Value: "任意多边形/套索", Label: "任意多边形/套索"},
+	})
+}
+
+func (app *CutterApp) setActiveTab(tab int) {
+	app.activeTab = tab
+	switch tab {
+	case TabBatchSlice:
+		app.navTab = "batch"
+	case TabManualROI:
+		app.navTab = "roi"
+	case TabStitching:
+		app.navTab = "stitch"
+	case TabGallery:
+		app.navTab = "gallery"
+	}
+	app.hoveredTileInfo = ""
+	if tab == TabGallery {
+		app.refreshGallery()
+	} else {
+		app.refreshPreview()
+	}
 }
 
 func (app *CutterApp) buildTrayMenu() *mygo.Menu {
@@ -831,6 +902,15 @@ func (app *CutterApp) saveConfig() {
 	}
 }
 
+// normalizeSliderValues 在配置参与图片载入与预览前，按界面滑块范围统一夹取。
+func (app *CutterApp) normalizeSliderValues() {
+	app.blankThreshold = math.Max(0.5, math.Min(1.0, app.blankThreshold))
+	app.minVariance = math.Max(1.0, math.Min(50.0, app.minVariance))
+	app.minLaplacianVar = math.Max(5.0, math.Min(150.0, app.minLaplacianVar))
+	app.minForegroundRatio = math.Max(0.05, math.Min(0.90, app.minForegroundRatio))
+	app.jpegQuality = math.Max(50.0, math.Min(100.0, app.jpegQuality))
+}
+
 func (app *CutterApp) loadConfig() {
 	bytes, err := os.ReadFile(getAppConfigPath())
 	if err != nil {
@@ -905,6 +985,7 @@ func (app *CutterApp) loadConfig() {
 		app.strokeMode = data.StrokeModeStr
 	}
 	app.strokeToolEnabled = data.StrokeToolEnabled
+	app.normalizeSliderValues()
 	if data.InputDir != "" {
 		if fi, err := os.Stat(data.InputDir); err == nil && fi.IsDir() {
 			app.loadDirectory(data.InputDir)
@@ -2231,29 +2312,26 @@ func (app *CutterApp) renderGalleryView(c *ui.Context) {
 }
 
 func (app *CutterApp) view(c *ui.Context) {
+	t := nui.App(c, app.nuConfig)
+
 	// Global Keyboard Shortcuts
+	if c.Shortcut(0, ui.KeyF1) && !c.ShortcutRepeated() {
+		app.showHelp = true
+	}
 	if c.Shortcut(ui.Ctrl, ui.KeyO) {
 		app.selectInputDir()
 	}
 	if c.Shortcut(ui.Ctrl, ui.Key1) {
-		app.activeTab = TabBatchSlice
-		app.hoveredTileInfo = ""
-		app.refreshPreview()
+		app.setActiveTab(TabBatchSlice)
 	}
 	if c.Shortcut(ui.Ctrl, ui.Key2) {
-		app.activeTab = TabManualROI
-		app.hoveredTileInfo = ""
-		app.refreshPreview()
+		app.setActiveTab(TabManualROI)
 	}
 	if c.Shortcut(ui.Ctrl, ui.Key3) {
-		app.activeTab = TabStitching
-		app.hoveredTileInfo = ""
-		app.refreshPreview()
+		app.setActiveTab(TabStitching)
 	}
 	if c.Shortcut(ui.Ctrl, ui.Key4) {
-		app.activeTab = TabGallery
-		app.hoveredTileInfo = ""
-		app.refreshGallery()
+		app.setActiveTab(TabGallery)
 	}
 	if c.Shortcut(ui.Ctrl, ui.KeyZ) {
 		if app.activeTab == TabManualROI && len(app.polygonPoints) > 0 {
@@ -2280,95 +2358,81 @@ func (app *CutterApp) view(c *ui.Context) {
 	}
 
 	ui.Column(c).Fill().Children(func() {
-		// 1. Top Global Navigation & Directory Selection Header
+		// 1. 目录操作按钮与模式导航
 		ui.Row(c).Wrap().Padding(8, 16).Gap(10).AlignItems(ui.Center).Children(func() {
-			if ui.Button(c, "选择原图目录").Tooltip("选择包含待切分原图的文件夹 (Ctrl+O)").Clicked() {
-				app.selectInputDir()
-			}
+			nui.Button(c.Key("select-input-dir"), t, "选择原图目录", nui.ButtonOptions{
+				Variant: nui.Soft, Color: nui.Primary, Leading: lucide.FolderOpen(),
+			}).OnClick(func() { app.selectInputDir() })
 			inDisplay := app.inputDir
 			if inDisplay == "" {
 				inDisplay = "未指定原图目录 (支持直接拖拽图片文件夹到窗口)"
 			} else {
 				inDisplay = middleTruncate(inDisplay, 40)
 			}
-			ui.Text(c, inDisplay).TextColor(ui.RGB(140, 150, 165)).Tooltip(app.inputDir)
+			ui.Text(c, inDisplay).TextColor(t.Muted).Tooltip(app.inputDir)
 
 			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-				if ui.Button(c, "选择输出目录").Tooltip("选择切片保存的目标目录").Clicked() {
-					app.selectOutputDir()
-				}
+				nui.Button(c.Key("select-output-dir"), t, "选择输出目录", nui.ButtonOptions{
+					Variant: nui.Soft, Color: nui.Neutral, Leading: lucide.Folder(),
+				}).OnClick(func() { app.selectOutputDir() })
 				outDisplay := app.outputDir
 				if outDisplay == "" {
 					outDisplay = "默认 tiles_output"
 				} else {
 					outDisplay = middleTruncate(outDisplay, 30)
 				}
-				ui.Text(c, outDisplay).TextColor(ui.RGB(140, 150, 165)).Tooltip(app.outputDir)
+				ui.Text(c, outDisplay).TextColor(t.Muted).Tooltip(app.outputDir)
 			})
 
 			if app.outputDir != "" {
-				if ui.Button(c, "打开输出文件夹").Tooltip("在文件资源管理器中打开输出目录").Clicked() {
-					app.openFolderInExplorer(app.outputDir)
-				}
-			}
-		})
-
-		ui.Divider(c)
-
-		// 2. Tab Selector Bar (Clean single row, strictly isolated from view tools)
-		ui.Row(c).Wrap().Padding(6, 16).Gap(8).AlignItems(ui.Center).Children(func() {
-			batchBtnText := "批量智能切图"
-			if app.activeTab == TabBatchSlice {
-				batchBtnText = "● 批量智能切图"
-			}
-			if ui.Button(c, batchBtnText).Tooltip("批量滑动窗口或等分切片 (Ctrl+1)").Clicked() {
-				app.activeTab = TabBatchSlice
-				app.hoveredTileInfo = ""
-				app.refreshPreview()
-			}
-
-			roiBtnText := "交互框选裁剪"
-			if app.activeTab == TabManualROI {
-				roiBtnText = "● 交互框选裁剪"
-			}
-			if ui.Button(c, roiBtnText).Tooltip("交互式矩形或多边形裁剪 (Ctrl+2)").Clicked() {
-				app.activeTab = TabManualROI
-				app.hoveredTileInfo = ""
-				app.refreshPreview()
-			}
-
-			stitchBtnText := "反向还原拼接"
-			if app.activeTab == TabStitching {
-				stitchBtnText = "● 反向还原拼接"
-			}
-			if ui.Button(c, stitchBtnText).Tooltip("根据 manifest.json 还原拼接大图 (Ctrl+3)").Clicked() {
-				app.activeTab = TabStitching
-				app.hoveredTileInfo = ""
-				app.refreshPreview()
-			}
-
-			galleryBtnText := "切片画廊抽检"
-			if app.activeTab == TabGallery {
-				galleryBtnText = "● 切片画廊抽检"
-			}
-			if ui.Button(c, galleryBtnText).Tooltip("抽检查看切片结果 (Ctrl+4)").Clicked() {
-				app.activeTab = TabGallery
-				app.hoveredTileInfo = ""
-				app.refreshGallery()
+				nui.Button(c.Key("open-output-dir"), t, "打开输出文件夹", nui.ButtonOptions{
+					Variant: nui.Ghost, Color: nui.Neutral, Leading: lucide.ExternalLink(),
+				}).OnClick(func() { app.openFolderInExplorer(app.outputDir) })
 			}
 
 			ui.Spacer(c)
-
-			sidebarLabel := "⚙ 收起侧栏"
-			if !app.sidebarVisible {
-				sidebarLabel = "⚙ 展开侧栏"
-			}
-			if ui.Button(c, sidebarLabel).Tooltip("展开或收起右侧参数配置面板").Clicked() {
-				app.sidebarVisible = !app.sidebarVisible
-			}
+			nui.Button(c.Key("header-help"), t, "快捷键", nui.ButtonOptions{
+				Variant: nui.Ghost, Color: nui.Neutral, Leading: lucide.Info(),
+			}).OnClick(func() { app.showHelp = true })
 		})
 
-		ui.Divider(c)
+		nui.Separator(c.Key("header-separator"), t, nui.SeparatorOptions{})
+
+		ui.Row(c).Wrap().Padding(6, 16).Gap(12).AlignItems(ui.Center).Children(func() {
+			nui.Tabs(c.Key("mode-tabs"), t, &app.navTab, []nui.TabItem{
+				{ID: "batch", Label: "批量智能切图", Icon: lucide.Grid2x2()},
+				{ID: "roi", Label: "交互框选裁剪", Icon: lucide.Scissors()},
+				{ID: "stitch", Label: "反向还原拼接", Icon: lucide.Combine()},
+				{ID: "gallery", Label: "切片画廊抽检", Icon: lucide.Images()},
+			}, nui.TabsOptions{
+				Underline: true,
+				Content:   nui.Set(false),
+				OnChange: func(id string) {
+					switch id {
+					case "roi":
+						app.setActiveTab(TabManualROI)
+					case "stitch":
+						app.setActiveTab(TabStitching)
+					case "gallery":
+						app.setActiveTab(TabGallery)
+					default:
+						app.setActiveTab(TabBatchSlice)
+					}
+				},
+			}).Grow(1)
+
+			sidebarLabel := "收起侧栏"
+			sidebarIcon := lucide.PanelRightClose()
+			if !app.sidebarVisible {
+				sidebarLabel = "展开侧栏"
+				sidebarIcon = lucide.PanelRightOpen()
+			}
+			nui.Button(c.Key("toggle-sidebar"), t, sidebarLabel, nui.ButtonOptions{
+				Variant: nui.Ghost, Color: nui.Neutral, Leading: sidebarIcon,
+			}).OnClick(func() { app.sidebarVisible = !app.sidebarVisible })
+		})
+
+		nui.Separator(c.Key("nav-separator"), t, nui.SeparatorOptions{})
 
 		// 3. Main Work Area: Left Workspace Viewport + Vertical Divider + Right Parameter Sidebar
 		if app.activeTab == TabGallery {
@@ -2466,13 +2530,15 @@ func (app *CutterApp) view(c *ui.Context) {
 					if app.isLoadingImage {
 						pct := int(atomic.LoadInt32(&app.loadProgress))
 						ui.Column(c).Grow(1).Fill().Center().Gap(14).Children(func() {
-							ui.Text(c, "正在后台解码高分辨率图像...").FontSize(18).Bold().TextColor(ui.RGB(230, 140, 0)).TextAlign(ui.Center)
+							ui.Text(c, "正在后台解码高分辨率图像...").FontSize(t.FontSize + 4).FontWeight(600).TextColor(t.Warning).TextAlign(ui.Center)
 							dimStr := fmt.Sprintf("原始分辨率: %d x %d 像素 · 载入进度 %d%%", app.origWidth, app.origHeight, pct)
-							ui.Text(c, dimStr).FontSize(13).TextColor(ui.RGB(130, 140, 155)).TextAlign(ui.Center)
-							ui.Progress(c, float64(pct)/100.0).Width(320)
-							if ui.Button(c, "取消加载 (Esc)").Clicked() {
-								app.cancelLoading()
-							}
+							ui.Text(c, dimStr).FontSize(13).TextColor(t.Muted).TextAlign(ui.Center)
+							nui.Progress(c.Key("image-load-progress"), t, float64(pct), nui.ProgressOptions{
+								Label: "图像载入进度", Max: nui.Set(float64(100)), Color: nui.Warning,
+							}).Width(320)
+							nui.Button(c.Key("cancel-load"), t, "取消加载 (Esc)", nui.ButtonOptions{
+								Variant: nui.Outline, Color: nui.Neutral,
+							}).OnClick(func() { app.cancelLoading() })
 						})
 					} else if app.previewBitmap != nil {
 						ui.Box(c).Grow(1).Fill().Children(func() {
@@ -2792,9 +2858,9 @@ func (app *CutterApp) view(c *ui.Context) {
 							}
 							ui.Text(c, "尚未加载图像").FontSize(18).Bold().TextAlign(ui.Center)
 							ui.Text(c, "点击下方按钮选择文件夹，或直接拖拽图片文件夹到此窗口").FontSize(13).TextColor(ui.RGB(130, 140, 155)).TextAlign(ui.Center)
-							if ui.Button(c, "选择原图目录...").Clicked() {
-								app.selectInputDir()
-							}
+							nui.Button(c.Key("empty-select-dir"), t, "选择原图目录...", nui.ButtonOptions{
+								Variant: nui.Soft, Color: nui.Primary, Leading: lucide.FolderOpen(),
+							}).OnClick(func() { app.selectInputDir() })
 							ui.Text(c, "支持格式: TIFF · PNG · JPG · WEBP · BMP").FontSize(11).TextColor(ui.RGB(160, 170, 185)).TextAlign(ui.Center)
 						})
 					}
@@ -2802,180 +2868,193 @@ func (app *CutterApp) view(c *ui.Context) {
 
 				if app.sidebarVisible {
 					// Vertical Divider separating left viewport and right sidebar
-					ui.Divider(c)
+					nui.Separator(c.Key("sidebar-divider"), t, nui.SeparatorOptions{Vertical: true})
 
-					// Right: Configuration Control Sidebar with responsive relative width
+					// Right: 参数配置面板
 					ui.Scroll(c).WidthPercent(34).MinWidth(280).MaxWidth(380).FillHeight().TrackScroll(&app.sidebarScroll).Padding(14, 18).Children(func() {
 						switch app.activeTab {
 						case TabBatchSlice:
-							app.renderBatchConfigView(c)
+							app.renderBatchConfigView(c, t)
 						case TabManualROI:
-							app.renderManualROIConfigView(c)
+							app.renderManualROIConfigView(c, t)
 						case TabStitching:
-							app.renderStitchingConfigView(c)
+							app.renderStitchingConfigView(c, t)
 						}
 					})
 				}
 			})
 		}
 
-		ui.Divider(c)
+		nui.Separator(c.Key("bottom-separator"), t, nui.SeparatorOptions{})
 
-		// 4. Bottom Execution Bar & Dedicated Status Bar
-		ui.Column(c).Padding(10, 16).Gap(6).Children(func() {
+		// 4. 执行按钮、任务进度与状态提示
+		ui.Column(c).Padding(10, 16).Gap(8).Children(func() {
 			ui.Row(c).Wrap().Gap(10).AlignItems(ui.Center).Children(func() {
 				if app.progress.IsRunning {
-					if ui.Button(c, "终止切图任务").Clicked() {
-						app.stopTask()
-					}
+					nui.Button(c.Key("stop-task"), t, "终止切图任务", nui.ButtonOptions{
+						Variant: nui.Solid, Color: nui.Error, Leading: lucide.CircleStop(),
+					}).OnClick(func() { app.stopTask() })
 					statusStr := fmt.Sprintf("正在切分处理中: %d / %d 张原图 | 已产生 %d 个切片...",
 						app.progress.ProcessedFiles, app.progress.TotalFiles, app.progress.TotalTiles)
-					ui.Text(c, statusStr).TextColor(ui.RGB(230, 140, 0)).Bold()
+					ui.Text(c, statusStr).TextColor(t.Warning).FontWeight(600)
+					if app.progress.TotalFiles > 0 {
+						nui.Progress(c.Key("task-progress"), t, float64(app.progress.ProcessedFiles), nui.ProgressOptions{
+							Label: "切图任务进度", Max: nui.Set(float64(app.progress.TotalFiles)), Color: nui.Primary,
+						}).Width(180)
+					}
 				} else {
-					if app.activeTab == TabBatchSlice {
-						if ui.Button(c, "预估切图数量").Clicked() {
-							app.estimateTiles()
-						}
-						if ui.Button(c, "开始批量切图").Clicked() {
-							app.startBatchSlicing()
-						}
-					} else if app.activeTab == TabManualROI {
-						if ui.Button(c, "裁剪保存当前单图选区").Clicked() {
-							app.cropCurrentROI()
-						}
-						if ui.Button(c, "以此选区批量切所有图片").Clicked() {
-							app.startBatchSlicing()
-						}
-					} else if app.activeTab == TabStitching {
-						if ui.Button(c, "开始大图反向还原拼接").Clicked() {
-							app.startStitching()
-						}
+					switch app.activeTab {
+					case TabBatchSlice:
+						nui.Button(c.Key("estimate-tiles"), t, "预估切图数量", nui.ButtonOptions{
+							Variant: nui.Outline, Color: nui.Neutral, Leading: lucide.Calculator(),
+						}).OnClick(func() { app.estimateTiles() })
+						nui.Button(c.Key("start-batch"), t, "开始批量切图", nui.ButtonOptions{
+							Variant: nui.Solid, Color: nui.Primary, Leading: lucide.Play(),
+						}).OnClick(func() { app.startBatchSlicing() })
+					case TabManualROI:
+						nui.Button(c.Key("crop-current"), t, "裁剪保存当前单图选区", nui.ButtonOptions{
+							Variant: nui.Solid, Color: nui.Primary, Leading: lucide.Scissors(),
+						}).OnClick(func() { app.cropCurrentROI() })
+						nui.Button(c.Key("batch-roi"), t, "以此选区批量切所有图片", nui.ButtonOptions{
+							Variant: nui.Outline, Color: nui.Neutral, Leading: lucide.Play(),
+						}).OnClick(func() { app.startBatchSlicing() })
+					case TabStitching:
+						nui.Button(c.Key("start-stitching"), t, "开始大图反向还原拼接", nui.ButtonOptions{
+							Variant: nui.Solid, Color: nui.Primary, Leading: lucide.Combine(),
+						}).OnClick(func() { app.startStitching() })
 					}
 
-					ui.Text(c, "┆").TextColor(ui.RGB(200, 210, 225))
+					ui.Text(c, "┆").TextColor(t.Border)
 
 					if app.activeTab == TabGallery {
 						if app.selectedGalleryIdx >= 0 && app.selectedGalleryIdx < len(app.galleryFiles) {
 							info := fmt.Sprintf("切片 %d / %d · %s", app.selectedGalleryIdx+1, len(app.galleryFiles), middleTruncate(filepath.Base(app.galleryFiles[app.selectedGalleryIdx]), 48))
-							ui.Text(c, info).FontSize(11).TextColor(ui.RGB(110, 125, 140)).SingleLine()
+							ui.Text(c, info).FontSize(11).TextColor(t.Muted).SingleLine()
 						}
 					} else if app.hoveredTileInfo != "" {
-						ui.Text(c, app.hoveredTileInfo).FontSize(11).TextColor(ui.RGB(0, 130, 210)).Bold().SingleLine()
+						ui.Text(c, app.hoveredTileInfo).FontSize(11).TextColor(t.Info).FontWeight(600).SingleLine()
 					} else if app.origWidth > 0 && app.origHeight > 0 {
 						dimInfo := fmt.Sprintf("原图尺寸: %d × %d 像素 (显示: %.1f%%) · 滚轮光标缩放 · 空格拖拽平移 · F1 快捷键", app.origWidth, app.origHeight, app.zoomScale*100)
-						ui.Text(c, dimInfo).FontSize(11).TextColor(ui.RGB(110, 125, 140)).SingleLine()
+						ui.Text(c, dimInfo).FontSize(11).TextColor(t.Muted).SingleLine()
 					}
 				}
 			})
 
 			if app.statusMessage != "" {
-				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, app.statusMessage).FontSize(11).TextColor(ui.RGB(120, 140, 165)).Padding(2, 0).SingleLine().Tooltip(app.statusMessage)
-					if ui.Button(c, "复制").Clicked() {
-						_ = mygo.Clipboard.Write(transfer.TextData(app.statusMessage))
-					}
+				nui.Alert(c.Key("status-alert"), t, nui.AlertOptions{
+					Title:       app.statusMessage,
+					Color:       nui.Info,
+					Variant:     nui.Subtle,
+					Icon:        lucide.Info(),
+					Orientation: nui.Set(nui.Horizontal),
+					Actions: func() {
+						nui.Button(c.Key("copy-status"), t, "复制", nui.ButtonOptions{
+							Variant: nui.Ghost, Color: nui.Neutral, Size: nui.SM, Leading: lucide.Clipboard(),
+						}).OnClick(func() {
+							_ = mygo.Clipboard.Write(transfer.TextData(app.statusMessage))
+						})
+					},
 				})
 			}
 		})
 
-		ui.Modal(c, &app.showHelp, func() {
-			app.renderShortcutHelp(c)
-		})
+		nui.Modal(c.Key("shortcut-help"), t, &app.showHelp, "快捷键速查", func(mt nui.Theme) {
+			app.renderShortcutHelp(c, mt)
+		}).OnShortcut(0, ui.KeyF1, func() { app.showHelp = false })
 	})
 }
 
-// renderShortcutHelp lists every canvas shortcut in one panel, opened with F1.
-func (app *CutterApp) renderShortcutHelp(c *ui.Context) {
-	ui.Column(c).Width(430).Gap(8).Children(func() {
-		ui.Text(c, "快捷键速查").FontSize(16).Bold().TextColor(ui.RGB(40, 60, 85))
-		ui.Divider(c)
-		for _, line := range []string{
-			"滚轮 / = / -  ：以光标为中心缩放",
-			"0  ：适应窗口",
-			"1  ：100% 原始比例",
-			"WASD / 方向键  ：平移画布 (64 像素)",
-			"空格 + 拖拽  ：自由平移画布",
-			"Esc  ：取消正在进行的图像加载",
-			"F1  ：打开 / 关闭本速查面板",
-			"左键拖拽  ：框选工具开启时画框批量保留 / 排除，关闭时平移画布",
-			"单击切片  ：框选工具开启时切换该切片去留",
-			"X  ：切换框选模式 (保留框内 / 排除框内)",
-			"Ctrl+Z  ：撤销最后一笔框选 (选区页为撤销多边形顶点)",
-		} {
-			ui.Text(c, line).FontSize(12).TextColor(ui.RGB(70, 85, 105)).SingleLine()
-		}
-		ui.Divider(c)
-		if ui.Button(c, "关闭").Clicked() {
-			app.showHelp = false
-		}
-	})
-}
-
-func (app *CutterApp) renderBatchConfigView(c *ui.Context) {
-	ui.Column(c).Gap(12).Children(func() {
-		ui.Text(c, "切分模式与尺寸规格").FontSize(14).Bold().TextColor(ui.RGB(50, 65, 85))
-
-		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, "切图模式:").Width(70)
-			modeSel := ui.Select(c, &app.sliceModeStr, []string{"滑动窗口切分", "等分网格切分"}).Width(160)
-			if modeSel.Changed() {
-				app.refreshPreview()
+// renderShortcutHelp 用 NuxtUI 卡片集中列出画布快捷键，F1 打开或关闭。
+func (app *CutterApp) renderShortcutHelp(c *ui.Context, t nui.Theme) {
+	nui.Card(c.Key("help-card"), t, nui.CardOptions{
+		Variant:     nui.Soft,
+		Title:       "画布与工具快捷键",
+		Description: "在图像预览区按下快捷键即可执行对应操作。",
+	}, func() {
+		ui.Column(c).Gap(6).Children(func() {
+			for _, line := range []string{
+				"滚轮 / = / -  ：以光标为中心缩放",
+				"0  ：适应窗口",
+				"1  ：100% 原始比例",
+				"WASD / 方向键  ：平移画布 (64 像素)",
+				"空格 + 拖拽  ：自由平移画布",
+				"Esc  ：取消正在进行的图像加载",
+				"F1  ：打开 / 关闭本速查面板",
+				"左键拖拽  ：框选工具开启时画框批量保留 / 排除，关闭时平移画布",
+				"单击切片  ：框选工具开启时切换该切片去留",
+				"X  ：切换框选模式 (保留框内 / 排除框内)",
+				"Ctrl+Z  ：撤销最后一笔框选 (选区页为撤销多边形顶点)",
+			} {
+				ui.Text(c, line).FontSize(t.FontSize).TextColor(t.Text)
 			}
 		})
+	})
+	ui.Row(c).Gap(8).Children(func() {
+		nui.Button(c.Key("help-close"), t, "关闭", nui.ButtonOptions{
+			Variant: nui.Solid, Color: nui.Primary,
+		}).OnClick(func() { app.showHelp = false })
+	})
+}
 
-		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, "微调步长:").Width(70)
-			ui.Select(c, &app.valStepSizeStr, []string{"1", "8", "16", "32", "64", "128"}).Width(75)
-			ui.Text(c, "px (点击+/-增减)").TextColor(ui.RGB(140, 150, 165))
+func (app *CutterApp) numberField(c *ui.Context, t nui.Theme, id, label string, value *string, minusDelta, plusDelta, minVal, maxVal int) {
+	nui.FormField(c.Key(id+"-field"), t, nui.FormFieldOptions{
+		Label: label,
+		Help:  fmt.Sprintf("可输入数值，范围 %d - %d", minVal, maxVal),
+	}, func(inner nui.Theme) {
+		nui.FieldGroup(c.Key(id+"-group"), inner, nui.FieldGroupOptions{}, []nui.FieldGroupItem{
+			{ID: id + "-minus", Build: func(c *ui.Context, t nui.Theme) ui.Element {
+				return nui.Button(c.Key(id+"-minus"), t, "", nui.ButtonOptions{
+					Variant: nui.Outline, Color: nui.Neutral, Leading: lucide.Minus(), AccessibleLabel: "减小" + label,
+				}).OnClick(func() { app.adjustIntStr(value, minusDelta, minVal, maxVal) })
+			}},
+			{ID: id + "-value", Build: func(c *ui.Context, t nui.Theme) ui.Element {
+				return nui.Input(c.Key(id+"-value"), t, value, nui.InputOptions{
+					OnChange: func(string) { app.refreshPreview() },
+				}).Grow(1)
+			}},
+			{ID: id + "-plus", Build: func(c *ui.Context, t nui.Theme) ui.Element {
+				return nui.Button(c.Key(id+"-plus"), t, "", nui.ButtonOptions{
+					Variant: nui.Outline, Color: nui.Neutral, Leading: lucide.Plus(), AccessibleLabel: "增大" + label,
+				}).OnClick(func() { app.adjustIntStr(value, plusDelta, minVal, maxVal) })
+			}},
+		}).FillWidth()
+	})
+}
+
+func (app *CutterApp) renderBatchConfigView(c *ui.Context, t nui.Theme) {
+	ui.Column(c).Gap(10).Children(func() {
+		ui.Text(c, "切分模式与尺寸规格").FontSize(t.FontSize + 1).FontWeight(600).TextColor(t.Highlighted)
+
+		nui.FormField(c.Key("slice-mode-field"), t, nui.FormFieldOptions{Label: "切图模式"}, func(inner nui.Theme) {
+			nui.Select(c.Key("slice-mode"), inner, &app.sliceModeStr, app.selectState("sliceMode"), nui.SelectOptions{
+				OnChange: func() { app.refreshPreview() },
+			}).FillWidth()
+		})
+		nui.FormField(c.Key("step-size-field"), t, nui.FormFieldOptions{Label: "微调步长", Help: "点击加减按钮时每次变更的像素数"}, func(inner nui.Theme) {
+			nui.Select(c.Key("step-size"), inner, &app.valStepSizeStr, app.selectState("stepSize"), nui.SelectOptions{}).FillWidth()
 		})
 
 		if app.sliceModeStr == "滑动窗口切分" {
 			stepDelta := app.getStepSize()
+			app.numberField(c, t, "tile-width", "切片宽度", &app.tileWidthStr, -stepDelta, stepDelta, 32, 16384)
+			app.numberField(c, t, "tile-height", "切片高度", &app.tileHeightStr, -stepDelta, stepDelta, 32, 16384)
 
-			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, "切片宽度:").Width(70)
-				if ui.Button(c, "－").Clicked() {
-					app.adjustIntStr(&app.tileWidthStr, -stepDelta, 32, 16384)
-				}
-				if ui.TextInput(c, &app.tileWidthStr).Width(60).Changed() {
-					app.refreshPreview()
-				}
-				if ui.Button(c, "＋").Clicked() {
-					app.adjustIntStr(&app.tileWidthStr, stepDelta, 32, 16384)
-				}
-				ui.Text(c, "px").TextColor(ui.RGB(140, 150, 165))
-			})
-
-			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, "切片高度:").Width(70)
-				if ui.Button(c, "－").Clicked() {
-					app.adjustIntStr(&app.tileHeightStr, -stepDelta, 32, 16384)
-				}
-				if ui.TextInput(c, &app.tileHeightStr).Width(60).Changed() {
-					app.refreshPreview()
-				}
-				if ui.Button(c, "＋").Clicked() {
-					app.adjustIntStr(&app.tileHeightStr, stepDelta, 32, 16384)
-				}
-				ui.Text(c, "px").TextColor(ui.RGB(140, 150, 165))
-			})
-
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, "步长单位:").Width(70)
-				unitSel := ui.Select(c, &app.overlapUnitStr, []string{"像素 (px)", "百分比 (%)"}).Width(120)
-				if unitSel.Changed() {
-					if app.overlapUnitStr == "百分比 (%)" {
-						ox, _ := strconv.Atoi(app.overlapXStr)
-						if ox > 90 {
-							app.overlapXStr = "20"
+			nui.FormField(c.Key("overlap-unit-field"), t, nui.FormFieldOptions{Label: "步长单位"}, func(inner nui.Theme) {
+				nui.Select(c.Key("overlap-unit"), inner, &app.overlapUnitStr, app.selectState("overlapUnit"), nui.SelectOptions{
+					OnChange: func() {
+						if app.overlapUnitStr == "百分比 (%)" {
+							ox, _ := strconv.Atoi(app.overlapXStr)
+							if ox > 90 {
+								app.overlapXStr = "20"
+							}
+							oy, _ := strconv.Atoi(app.overlapYStr)
+							if oy > 90 {
+								app.overlapYStr = "20"
+							}
 						}
-						oy, _ := strconv.Atoi(app.overlapYStr)
-						if oy > 90 {
-							app.overlapYStr = "20"
-						}
-					}
-					app.refreshPreview()
-				}
+						app.refreshPreview()
+					},
+				}).FillWidth()
 			})
 
 			isPct := app.overlapUnitStr == "百分比 (%)"
@@ -2987,209 +3066,141 @@ func (app *CutterApp) renderBatchConfigView(c *ui.Context) {
 				unitLabel = "%"
 				maxOverlap = 95
 			}
-
-			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, "横向重叠:").Width(70)
-				if ui.Button(c, "－").Clicked() {
-					app.adjustIntStr(&app.overlapXStr, -overlapStep, 0, maxOverlap)
-				}
-				if ui.TextInput(c, &app.overlapXStr).Width(60).Changed() {
-					app.refreshPreview()
-				}
-				if ui.Button(c, "＋").Clicked() {
-					app.adjustIntStr(&app.overlapXStr, overlapStep, 0, maxOverlap)
-				}
-				ui.Text(c, unitLabel).TextColor(ui.RGB(140, 150, 165))
-			})
-
-			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, "纵向重叠:").Width(70)
-				if ui.Button(c, "－").Clicked() {
-					app.adjustIntStr(&app.overlapYStr, -overlapStep, 0, maxOverlap)
-				}
-				if ui.TextInput(c, &app.overlapYStr).Width(60).Changed() {
-					app.refreshPreview()
-				}
-				if ui.Button(c, "＋").Clicked() {
-					app.adjustIntStr(&app.overlapYStr, overlapStep, 0, maxOverlap)
-				}
-				ui.Text(c, unitLabel).TextColor(ui.RGB(140, 150, 165))
-			})
+			app.numberField(c, t, "overlap-x", "横向重叠 ("+unitLabel+")", &app.overlapXStr, -overlapStep, overlapStep, 0, maxOverlap)
+			app.numberField(c, t, "overlap-y", "纵向重叠 ("+unitLabel+")", &app.overlapYStr, -overlapStep, overlapStep, 0, maxOverlap)
 		} else {
-			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, "等分行数:").Width(70)
-				if ui.Button(c, "－").Clicked() {
-					app.adjustIntStr(&app.gridRowsStr, -1, 1, 100)
-				}
-				if ui.TextInput(c, &app.gridRowsStr).Width(60).Changed() {
-					app.refreshPreview()
-				}
-				if ui.Button(c, "＋").Clicked() {
-					app.adjustIntStr(&app.gridRowsStr, 1, 1, 100)
-				}
-				ui.Text(c, "行").TextColor(ui.RGB(140, 150, 165))
-			})
-
-			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, "等分列数:").Width(70)
-				if ui.Button(c, "－").Clicked() {
-					app.adjustIntStr(&app.gridColsStr, -1, 1, 100)
-				}
-				if ui.TextInput(c, &app.gridColsStr).Width(60).Changed() {
-					app.refreshPreview()
-				}
-				if ui.Button(c, "＋").Clicked() {
-					app.adjustIntStr(&app.gridColsStr, 1, 1, 100)
-				}
-				ui.Text(c, "列").TextColor(ui.RGB(140, 150, 165))
-			})
+			app.numberField(c, t, "grid-rows", "等分行数", &app.gridRowsStr, -1, 1, 1, 100)
+			app.numberField(c, t, "grid-cols", "等分列数", &app.gridColsStr, -1, 1, 1, 100)
 		}
 
-		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, "边缘处理:").Width(70)
-			edgeSel := ui.Select(c, &app.edgeModeStr, []string{
-				"回溯对齐 (保持尺寸)",
-				"填充补全 (固定尺寸)",
-				"丢弃边缘 (忽略余量)",
-				"保留实际 (不规则尺寸)",
-			}).Width(190)
-			if edgeSel.Changed() {
-				app.refreshPreview()
-			}
+		nui.FormField(c.Key("edge-mode-field"), t, nui.FormFieldOptions{Label: "边缘处理"}, func(inner nui.Theme) {
+			nui.Select(c.Key("edge-mode"), inner, &app.edgeModeStr, app.selectState("edgeMode"), nui.SelectOptions{
+				OnChange: func() { app.refreshPreview() },
+			}).FillWidth()
 		})
 
-		ui.Divider(c)
+		nui.Separator(c.Key("batch-sep-1"), t, nui.SeparatorOptions{})
 
-		ui.Text(c, "多尺度金字塔切片 (可选)").FontSize(14).Bold().TextColor(ui.RGB(50, 65, 85))
-		ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
-			if ui.Checkbox(c, &app.multiScale100, "100% 原始细节").Changed() {
-				app.refreshPreview()
-			}
-			if ui.Checkbox(c, &app.multiScale50, "50% 中景").Changed() {
-				app.refreshPreview()
-			}
-			if ui.Checkbox(c, &app.multiScale25, "25% 全景").Changed() {
-				app.refreshPreview()
-			}
+		ui.Text(c, "多尺度金字塔切片 (可选)").FontSize(t.FontSize + 1).FontWeight(600).TextColor(t.Highlighted)
+		nui.Checkbox(c.Key("scale-100"), t, &app.multiScale100, nui.CheckboxOptions{Label: "100% 原始细节", OnChange: func(bool) { app.refreshPreview() }})
+		nui.Checkbox(c.Key("scale-50"), t, &app.multiScale50, nui.CheckboxOptions{Label: "50% 中景", OnChange: func(bool) { app.refreshPreview() }})
+		nui.Checkbox(c.Key("scale-25"), t, &app.multiScale25, nui.CheckboxOptions{Label: "25% 全景", OnChange: func(bool) { app.refreshPreview() }})
+		ui.Text(c, "勾选多尺度时，切片将在输出目录按分级子文件夹(scale_1.0x / scale_0.5x 等)分别保存").FontSize(t.FontSize - 1).TextColor(t.Muted)
+
+		nui.Separator(c.Key("batch-sep-2"), t, nui.SeparatorOptions{})
+
+		ui.Text(c, "智能内容质量过滤").FontSize(t.FontSize + 1).FontWeight(600).TextColor(t.Highlighted)
+
+		nui.Switch(c.Key("filter-blank"), t, &app.filterBlank, nui.SwitchOptions{
+			Label: "过滤空白 / 纯单色背景切片", OnChange: func(bool) { app.refreshPreview() },
 		})
-		ui.Text(c, "勾选多尺度时，切片将在输出目录按分级子文件夹(scale_1.0x / scale_0.5x 等)分别保存").FontSize(11).TextColor(ui.RGB(140, 150, 165))
-
-		ui.Divider(c)
-
-		ui.Text(c, "智能内容质量过滤").FontSize(14).Bold().TextColor(ui.RGB(50, 65, 85))
-
-		if ui.Checkbox(c, &app.filterBlank, "过滤空白 / 纯单色背景切片").Changed() {
-			app.refreshPreview()
-		}
 		if app.filterBlank {
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, fmt.Sprintf("单色占比: %.0f%%", app.blankThreshold*100)).Width(95)
-				if ui.Slider(c, &app.blankThreshold, 0.5, 1.0).Width(150).Changed() {
-					app.refreshPreview()
-				}
+			nui.FormField(c.Key("blank-threshold"), t, nui.FormFieldOptions{Label: fmt.Sprintf("单色占比: %.0f%%", app.blankThreshold*100)}, func(inner nui.Theme) {
+				nui.Slider(c.Key("blank-threshold-slider"), inner, &app.blankThreshold, nui.SliderOptions{
+					Min: nui.Set(0.5), Max: nui.Set(1.0), Step: 0.01, OnChange: func(float64) { app.refreshPreview() },
+				}).FillWidth()
 			})
 		}
-
-		if ui.Checkbox(c, &app.filterVariance, "过滤低纹理平坦切片 (灰度标准差)").Changed() {
-			app.refreshPreview()
-		}
+		nui.Switch(c.Key("filter-variance"), t, &app.filterVariance, nui.SwitchOptions{
+			Label: "过滤低纹理平坦切片 (灰度标准差)", OnChange: func(bool) { app.refreshPreview() },
+		})
 		if app.filterVariance {
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, fmt.Sprintf("最小标准差: %.1f", app.minVariance)).Width(105)
-				if ui.Slider(c, &app.minVariance, 1.0, 50.0).Width(150).Changed() {
-					app.refreshPreview()
-				}
+			nui.FormField(c.Key("min-variance"), t, nui.FormFieldOptions{Label: fmt.Sprintf("最小标准差: %.1f", app.minVariance)}, func(inner nui.Theme) {
+				nui.Slider(c.Key("min-variance-slider"), inner, &app.minVariance, nui.SliderOptions{
+					Min: nui.Set(1.0), Max: nui.Set(50.0), Step: 0.5, OnChange: func(float64) { app.refreshPreview() },
+				}).FillWidth()
 			})
 		}
-
-		if ui.Checkbox(c, &app.filterLaplacianBlur, "过滤对焦虚焦模糊切片 (拉普拉斯梯度)").Changed() {
-			app.refreshPreview()
-		}
+		nui.Switch(c.Key("filter-laplacian"), t, &app.filterLaplacianBlur, nui.SwitchOptions{
+			Label: "过滤对焦虚焦模糊切片 (拉普拉斯梯度)", OnChange: func(bool) { app.refreshPreview() },
+		})
 		if app.filterLaplacianBlur {
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, fmt.Sprintf("清晰度阈值: %.0f", app.minLaplacianVar)).Width(100)
-				if ui.Slider(c, &app.minLaplacianVar, 5.0, 150.0).Width(150).Changed() {
-					app.refreshPreview()
-				}
+			nui.FormField(c.Key("min-laplacian"), t, nui.FormFieldOptions{Label: fmt.Sprintf("清晰度阈值: %.0f", app.minLaplacianVar)}, func(inner nui.Theme) {
+				nui.Slider(c.Key("min-laplacian-slider"), inner, &app.minLaplacianVar, nui.SliderOptions{
+					Min: nui.Set(5.0), Max: nui.Set(150.0), Step: 1, OnChange: func(float64) { app.refreshPreview() },
+				}).FillWidth()
 			})
 		}
-
-		if ui.Checkbox(c, &app.filterForeground, "过滤载玻片空白背景 (大津生物组织比)").Changed() {
-			app.refreshPreview()
-		}
+		nui.Switch(c.Key("filter-foreground"), t, &app.filterForeground, nui.SwitchOptions{
+			Label: "过滤载玻片空白背景 (大津生物组织比)", OnChange: func(bool) { app.refreshPreview() },
+		})
 		if app.filterForeground {
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, fmt.Sprintf("组织占比: %.0f%%", app.minForegroundRatio*100)).Width(100)
-				if ui.Slider(c, &app.minForegroundRatio, 0.05, 0.90).Width(150).Changed() {
-					app.refreshPreview()
-				}
+			nui.FormField(c.Key("min-foreground"), t, nui.FormFieldOptions{Label: fmt.Sprintf("组织占比: %.0f%%", app.minForegroundRatio*100)}, func(inner nui.Theme) {
+				nui.Slider(c.Key("min-foreground-slider"), inner, &app.minForegroundRatio, nui.SliderOptions{
+					Min: nui.Set(0.05), Max: nui.Set(0.90), Step: 0.01, OnChange: func(float64) { app.refreshPreview() },
+				}).FillWidth()
 			})
 		}
 
-		ui.Divider(c)
+		nui.Separator(c.Key("batch-sep-3"), t, nui.SeparatorOptions{})
 
-		ui.Text(c, "自选区域与切片控制").FontSize(14).Bold().TextColor(ui.RGB(50, 65, 85))
+		ui.Text(c, "自选区域与切片控制").FontSize(t.FontSize + 1).FontWeight(600).TextColor(t.Highlighted)
 
-		if ui.Checkbox(c, &app.singleImageOnly, "仅处理当前预览图片 (只切单张)").Changed() {
-			app.saveConfig()
-			if app.singleImageOnly {
-				app.statusMessage = "已开启单张切图: 预估与开始切图只处理左侧当前显示的图片"
-			} else {
-				app.statusMessage = "已关闭单张切图: 将处理输入目录中的全部图片"
-			}
-		}
-		ui.Text(c, "勾选后「预估切图数量」与「开始批量切图」只处理左侧当前显示的这张图片，其余跳过").FontSize(11).TextColor(ui.RGB(140, 150, 165))
+		nui.Switch(c.Key("single-only"), t, &app.singleImageOnly, nui.SwitchOptions{
+			Label: "仅处理当前预览图片 (只切单张)",
+			OnChange: func(bool) {
+				app.saveConfig()
+				if app.singleImageOnly {
+					app.statusMessage = "已开启单张切图: 预估与开始切图只处理左侧当前显示的图片"
+				} else {
+					app.statusMessage = "已关闭单张切图: 将处理输入目录中的全部图片"
+				}
+			},
+		})
+		ui.Text(c, "勾选后「预估切图数量」与「开始批量切图」只处理左侧当前显示的这张图片，其余跳过").FontSize(t.FontSize - 1).TextColor(t.Muted)
 
-		if ui.Checkbox(c, &app.strokeToolEnabled, "启用框选工具 (左键拖拽画框批量保留/排除)").Changed() {
-			app.saveConfig()
-			if app.strokeToolEnabled {
-				app.statusMessage = "框选工具已启用: 在图上按住拖拽画框，松开后按当前模式批量处理框内切片"
-			} else {
-				app.statusMessage = "框选工具已关闭: 左键拖拽恢复为平移画布"
-			}
-		}
+		nui.Switch(c.Key("stroke-tool"), t, &app.strokeToolEnabled, nui.SwitchOptions{
+			Label: "启用框选工具 (左键拖拽画框批量保留/排除)",
+			OnChange: func(bool) {
+				app.saveConfig()
+				if app.strokeToolEnabled {
+					app.statusMessage = "框选工具已启用: 在图上按住拖拽画框，松开后按当前模式批量处理框内切片"
+				} else {
+					app.statusMessage = "框选工具已关闭: 左键拖拽恢复为平移画布"
+				}
+			},
+		})
 
 		if app.strokeToolEnabled {
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, "框选模式:").Width(70)
-				modeSel := ui.Select(c, &app.strokeMode, []string{"保留框内", "排除框内"}).Width(120)
-				if modeSel.Changed() {
-					app.saveConfig()
-					app.statusMessage = "框选模式已切换: " + app.strokeMode
-				}
-				if ui.Button(c, "撤销上一笔").Tooltip("撤销最后录入的一笔框选 (Ctrl+Z)").Clicked() {
-					if app.undoStroke() {
+			nui.FormField(c.Key("stroke-mode-field"), t, nui.FormFieldOptions{Label: "框选模式"}, func(inner nui.Theme) {
+				nui.Select(c.Key("stroke-mode"), inner, &app.strokeMode, app.selectState("strokeMode"), nui.SelectOptions{
+					OnChange: func() {
 						app.saveConfig()
-						app.statusMessage = "已撤销最后一笔框选"
-					}
-					app.refreshPreview()
-				}
+						app.statusMessage = "框选模式已切换: " + app.strokeMode
+					},
+				}).FillWidth()
 			})
-			ui.Text(c, "提示: 在左侧大图上按住左键拖拽画框，松开后框内切片按当前模式处理，图上不保留框选标记；单击单片切换去留。关闭本开关后左键拖拽恢复为平移画布。").FontSize(11).TextColor(ui.RGB(140, 150, 165))
+			nui.Button(c.Key("undo-stroke"), t, "撤销上一笔", nui.ButtonOptions{
+				Variant: nui.Outline, Color: nui.Neutral, Leading: lucide.Undo(),
+			}).OnClick(func() {
+				if app.undoStroke() {
+					app.saveConfig()
+					app.statusMessage = "已撤销最后一笔框选"
+				}
+				app.refreshPreview()
+			})
+			ui.Text(c, "提示: 在左侧大图上按住左键拖拽画框，松开后框内切片按当前模式处理，图上不保留框选标记；单击单片切换去留。关闭本开关后左键拖拽恢复为平移画布。").FontSize(t.FontSize - 1).TextColor(t.Muted)
 		}
 
-		if ui.Checkbox(c, &app.onlyInROI, "仅在选区范围内切分 (ROI区域限定)").Changed() {
-			app.refreshPreview()
-		}
+		nui.Switch(c.Key("only-in-roi"), t, &app.onlyInROI, nui.SwitchOptions{
+			Label: "仅在选区范围内切分 (ROI区域限定)", OnChange: func(bool) { app.refreshPreview() },
+		})
 
 		if app.onlyInROI {
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, "选区形态:").Width(70)
-				roiModeSel := ui.Select(c, &app.roiShapeMode, []string{"矩形框选", "任意多边形/套索"}).Width(140)
-				if roiModeSel.Changed() {
-					app.refreshPreview()
-				}
+			nui.FormField(c.Key("roi-shape-field"), t, nui.FormFieldOptions{Label: "选区形态"}, func(inner nui.Theme) {
+				nui.Select(c.Key("roi-shape"), inner, &app.roiShapeMode, app.selectState("roiShape"), nui.SelectOptions{
+					OnChange: func() { app.refreshPreview() },
+				}).FillWidth()
 			})
-
 			if app.roiShapeMode == "任意多边形/套索" {
 				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, fmt.Sprintf("多边形顶点: %d 个", len(app.polygonPoints))).TextColor(ui.RGB(210, 140, 20)).Bold()
-					if ui.Button(c, "清空顶点").Clicked() {
+					nui.Badge(c.Key("batch-poly-count"), t, fmt.Sprintf("多边形顶点: %d 个", len(app.polygonPoints)), nui.BadgeOptions{Color: nui.Warning, Variant: nui.Soft})
+					nui.Button(c.Key("batch-clear-poly"), t, "清空顶点", nui.ButtonOptions{Variant: nui.Ghost, Color: nui.Neutral}).OnClick(func() {
 						app.polygonPoints = nil
 						app.refreshPreview()
-					}
+					})
 				})
-				ui.Text(c, "提示: 在左侧大图上点击鼠标左键标定顶点(>=3点自动闭合)").FontSize(11).TextColor(ui.RGB(140, 150, 165))
+				ui.Text(c, "提示: 在左侧大图上点击鼠标左键标定顶点(>=3点自动闭合)").FontSize(t.FontSize - 1).TextColor(t.Muted)
 			}
 		}
 
@@ -3202,146 +3213,153 @@ func (app *CutterApp) renderBatchConfigView(c *ui.Context) {
 						keepCount++
 					}
 				}
-				ui.Text(c, fmt.Sprintf("框选笔迹: 保留 %d 笔 / 排除 %d 笔", keepCount, len(strokes)-keepCount)).
-					TextColor(ui.RGB(40, 150, 80)).Bold()
-				if ui.Button(c, "清除全部框选").Clicked() {
+				nui.Badge(c.Key("stroke-count"), t, fmt.Sprintf("框选笔迹: 保留 %d 笔 / 排除 %d 笔", keepCount, len(strokes)-keepCount), nui.BadgeOptions{Color: nui.Success, Variant: nui.Soft})
+				nui.Button(c.Key("clear-strokes"), t, "清除全部框选", nui.ButtonOptions{
+					Variant: nui.Ghost, Color: nui.Error, Leading: lucide.Trash(),
+				}).OnClick(func() {
 					app.clearStrokes()
 					app.saveConfig()
 					app.statusMessage = "已清除当前图片的全部框选"
 					app.refreshPreview()
-				}
+				})
 			} else {
-				ui.Text(c, "当前图片没有框选笔迹").TextColor(ui.RGB(140, 150, 165))
+				ui.Text(c, "当前图片没有框选笔迹").TextColor(t.Muted)
 			}
 		})
 
 		if app.roiActive && app.roiShapeMode != "任意多边形/套索" {
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, fmt.Sprintf("选区: [%d,%d] - [%d,%d]", app.roiMinX, app.roiMinY, app.roiMaxX, app.roiMaxY)).TextColor(ui.RGB(210, 140, 20))
-				if ui.Button(c, "清除选区框").Clicked() {
+				ui.Text(c, fmt.Sprintf("选区: [%d,%d] - [%d,%d]", app.roiMinX, app.roiMinY, app.roiMaxX, app.roiMaxY)).TextColor(t.Warning)
+				nui.Button(c.Key("clear-roi-rect"), t, "清除选区框", nui.ButtonOptions{Variant: nui.Ghost, Color: nui.Neutral}).OnClick(func() {
 					app.roiActive = false
 					app.updateROIStrings()
 					app.refreshPreview()
-				}
+				})
 			})
 		}
 
-		ui.Text(c, "操作提示: 开启框选工具后，在图上按住拖拽画框即按当前框选模式批量保留或排除框内切片（不在图上保留框选标记）；单击单片切换去留 (绿色边框为框选保留，红框红X为排除)；X 切换框选模式，Ctrl+Z 撤销上一笔；关闭框选工具后左键拖拽平移画布；勾选 ROI 后可拖拽选框或点击绘制多边形。").FontSize(11).TextColor(ui.RGB(140, 150, 165))
+		ui.Text(c, "操作提示: 开启框选工具后，在图上按住拖拽画框即按当前框选模式批量保留或排除框内切片（不在图上保留框选标记）；单击单片切换去留 (绿色边框为框选保留，红框红X为排除)；X 切换框选模式，Ctrl+Z 撤销上一笔；关闭框选工具后左键拖拽平移画布；勾选 ROI 后可拖拽选框或点击绘制多边形。").FontSize(t.FontSize - 1).TextColor(t.Muted)
 
-		ui.Divider(c)
+		nui.Separator(c.Key("batch-sep-4"), t, nui.SeparatorOptions{})
 
-		ui.Text(c, "导出格式设置").FontSize(14).Bold().TextColor(ui.RGB(50, 65, 85))
-		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, "图片格式:").Width(70)
-			ui.Select(c, &app.outputFormatStr, []string{"PNG", "JPG"}).Width(80)
-			if app.outputFormatStr == "JPG" {
-				ui.Text(c, fmt.Sprintf("质量: %.0f", app.jpegQuality))
-				ui.Slider(c, &app.jpegQuality, 50, 100).Width(90)
-			}
+		ui.Text(c, "导出格式设置").FontSize(t.FontSize + 1).FontWeight(600).TextColor(t.Highlighted)
+		nui.FormField(c.Key("output-format-field"), t, nui.FormFieldOptions{Label: "图片格式"}, func(inner nui.Theme) {
+			nui.Select(c.Key("output-format"), inner, &app.outputFormatStr, app.selectState("outputFormat"), nui.SelectOptions{}).FillWidth()
 		})
+		if app.outputFormatStr == "JPG" {
+			nui.FormField(c.Key("jpeg-quality-field"), t, nui.FormFieldOptions{Label: fmt.Sprintf("质量: %.0f", app.jpegQuality)}, func(inner nui.Theme) {
+				nui.Slider(c.Key("jpeg-quality-slider"), inner, &app.jpegQuality, nui.SliderOptions{
+					Min: nui.Set(float64(50)), Max: nui.Set(float64(100)), Step: 1,
+				}).FillWidth()
+			})
+		}
 	})
 }
 
-func (app *CutterApp) renderManualROIConfigView(c *ui.Context) {
-	ui.Column(c).Gap(12).Children(func() {
-		ui.Text(c, "交互式框选选区").FontSize(14).Bold().TextColor(ui.RGB(50, 65, 85))
+func (app *CutterApp) renderManualROIConfigView(c *ui.Context, t nui.Theme) {
+	ui.Column(c).Gap(10).Children(func() {
+		ui.Text(c, "交互式框选选区").FontSize(t.FontSize + 1).FontWeight(600).TextColor(t.Highlighted)
 
-		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, "选区形态:").Width(70)
-			roiSel := ui.Select(c, &app.roiShapeMode, []string{"矩形框选", "任意多边形/套索"}).Width(150)
-			if roiSel.Changed() {
-				app.refreshPreview()
-			}
+		nui.FormField(c.Key("manual-roi-shape-field"), t, nui.FormFieldOptions{Label: "选区形态"}, func(inner nui.Theme) {
+			nui.Select(c.Key("manual-roi-shape"), inner, &app.roiShapeMode, app.selectState("manualRoiShape"), nui.SelectOptions{
+				OnChange: func() { app.refreshPreview() },
+			}).FillWidth()
 		})
 
 		if app.roiShapeMode == "任意多边形/套索" {
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, fmt.Sprintf("多边形顶点: %d 个", len(app.polygonPoints))).TextColor(ui.RGB(210, 140, 20)).Bold()
-				if ui.Button(c, "清空多边形顶点").Clicked() {
+				nui.Badge(c.Key("manual-poly-count"), t, fmt.Sprintf("多边形顶点: %d 个", len(app.polygonPoints)), nui.BadgeOptions{Color: nui.Warning, Variant: nui.Soft})
+				nui.Button(c.Key("manual-clear-poly"), t, "清空多边形顶点", nui.ButtonOptions{
+					Variant: nui.Ghost, Color: nui.Neutral, Leading: lucide.Trash(),
+				}).OnClick(func() {
 					app.polygonPoints = nil
 					app.refreshPreview()
-				}
+				})
 			})
-			ui.Text(c, "提示: 在左侧大图上点击鼠标左键可依次标定多边形顶点，达到3点及以上将自动闭合形成裁切多边形；多边形外区域输出为透明（JPG 格式为黑色背景）。").FontSize(11).TextColor(ui.RGB(140, 150, 165))
+			ui.Text(c, "提示: 在左侧大图上点击鼠标左键可依次标定多边形顶点，达到3点及以上将自动闭合形成裁切多边形；多边形外区域输出为透明（JPG 格式为黑色背景）。").FontSize(t.FontSize - 1).TextColor(t.Muted)
 		} else {
-			ui.Text(c, "在左侧图像预览区域按住鼠标左键拖拽，即可绘制目标裁切框。").TextColor(ui.RGB(140, 150, 165))
+			ui.Text(c, "在左侧图像预览区域按住鼠标左键拖拽，即可绘制目标裁切框。").TextColor(t.Muted)
 
 			if app.roiActive {
-				ui.Divider(c)
-				ui.Text(c, "当前选区坐标与范围:").Bold()
+				nui.Separator(c.Key("manual-roi-sep"), t, nui.SeparatorOptions{})
+				ui.Text(c, "当前选区坐标与范围:").FontWeight(600)
 
-				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, "起点 X:")
-					if ui.TextInput(c, &app.roiXStr).Width(60).Changed() {
-						app.applyROIFromStrings()
-					}
-					ui.Text(c, "起点 Y:")
-					if ui.TextInput(c, &app.roiYStr).Width(60).Changed() {
-						app.applyROIFromStrings()
-					}
+				nui.FormField(c.Key("roi-x-field"), t, nui.FormFieldOptions{Label: "起点 X"}, func(inner nui.Theme) {
+					nui.Input(c.Key("roi-x"), inner, &app.roiXStr, nui.InputOptions{
+						OnChange: func(string) { app.applyROIFromStrings() },
+					}).FillWidth()
+				})
+				nui.FormField(c.Key("roi-y-field"), t, nui.FormFieldOptions{Label: "起点 Y"}, func(inner nui.Theme) {
+					nui.Input(c.Key("roi-y"), inner, &app.roiYStr, nui.InputOptions{
+						OnChange: func(string) { app.applyROIFromStrings() },
+					}).FillWidth()
+				})
+				nui.FormField(c.Key("roi-w-field"), t, nui.FormFieldOptions{Label: "宽度 W"}, func(inner nui.Theme) {
+					nui.Input(c.Key("roi-w"), inner, &app.roiWStr, nui.InputOptions{
+						OnChange: func(string) { app.applyROIFromStrings() },
+					}).FillWidth()
+				})
+				nui.FormField(c.Key("roi-h-field"), t, nui.FormFieldOptions{Label: "高度 H"}, func(inner nui.Theme) {
+					nui.Input(c.Key("roi-h"), inner, &app.roiHStr, nui.InputOptions{
+						OnChange: func(string) { app.applyROIFromStrings() },
+					}).FillWidth()
 				})
 
-				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, "宽度 W:")
-					if ui.TextInput(c, &app.roiWStr).Width(60).Changed() {
-						app.applyROIFromStrings()
-					}
-					ui.Text(c, "高度 H:")
-					if ui.TextInput(c, &app.roiHStr).Width(60).Changed() {
-						app.applyROIFromStrings()
-					}
-				})
-
-				if ui.Button(c, "清除当前框选").Clicked() {
+				nui.Button(c.Key("clear-current-roi"), t, "清除当前框选", nui.ButtonOptions{
+					Variant: nui.Outline, Color: nui.Neutral, Leading: lucide.Trash(),
+				}).OnClick(func() {
 					app.roiActive = false
 					app.updateROIStrings()
 					app.refreshPreview()
-				}
+				})
 			} else {
-				ui.Text(c, "当前尚未选定区域，请在左侧预览图拖拽选框。").TextColor(ui.RGB(130, 140, 155))
+				ui.Text(c, "当前尚未选定区域，请在左侧预览图拖拽选框。").TextColor(t.Dimmed)
 			}
 		}
 
-		ui.Divider(c)
+		nui.Separator(c.Key("manual-format-sep"), t, nui.SeparatorOptions{})
 
-		ui.Text(c, "导出格式设置").FontSize(14).Bold().TextColor(ui.RGB(50, 65, 85))
-		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, "保存格式:").Width(70)
-			ui.Select(c, &app.outputFormatStr, []string{"PNG", "JPG"}).Width(80)
-			if app.outputFormatStr == "JPG" {
-				ui.Text(c, fmt.Sprintf("质量: %.0f", app.jpegQuality))
-				ui.Slider(c, &app.jpegQuality, 50, 100).Width(90)
-			}
+		ui.Text(c, "导出格式设置").FontSize(t.FontSize + 1).FontWeight(600).TextColor(t.Highlighted)
+		nui.FormField(c.Key("manual-format-field"), t, nui.FormFieldOptions{Label: "保存格式"}, func(inner nui.Theme) {
+			nui.Select(c.Key("manual-output-format"), inner, &app.outputFormatStr, app.selectState("manualOutputFormat"), nui.SelectOptions{}).FillWidth()
 		})
+		if app.outputFormatStr == "JPG" {
+			nui.FormField(c.Key("manual-jpeg-field"), t, nui.FormFieldOptions{Label: fmt.Sprintf("质量: %.0f", app.jpegQuality)}, func(inner nui.Theme) {
+				nui.Slider(c.Key("manual-jpeg-slider"), inner, &app.jpegQuality, nui.SliderOptions{
+					Min: nui.Set(float64(50)), Max: nui.Set(float64(100)), Step: 1,
+				}).FillWidth()
+			})
+		}
 	})
 }
 
-func (app *CutterApp) renderStitchingConfigView(c *ui.Context) {
-	ui.Column(c).Gap(12).Children(func() {
-		ui.Text(c, "离散切片无损反向拼接").FontSize(14).Bold().TextColor(ui.RGB(50, 65, 85))
-		ui.Text(c, "根据切图时生成的 manifest.json 元数据清单，将小切片无缝重构恢复为原始巨幅全景图。").TextColor(ui.RGB(140, 150, 165))
+func (app *CutterApp) renderStitchingConfigView(c *ui.Context, t nui.Theme) {
+	nui.Card(c.Key("stitch-card"), t, nui.CardOptions{
+		Variant:     nui.Soft,
+		Title:       "离散切片无损反向拼接",
+		Description: "根据切图时生成的 manifest.json 元数据清单，将小切片无缝重构恢复为原始巨幅全景图。",
+	}, func() {
+		ui.Column(c).Gap(10).Children(func() {
+			nui.Button(c.Key("select-manifest"), t, "选择清单 manifest.json", nui.ButtonOptions{
+				Variant: nui.Soft, Color: nui.Primary, Leading: lucide.FolderOpen(),
+			}).OnClick(func() { app.selectManifestFile() })
+			manifestDisplay := app.manifestPath
+			if manifestDisplay == "" {
+				manifestDisplay = "未选择清单文件"
+			}
+			ui.Text(c, manifestDisplay).TextColor(t.Muted)
 
-		ui.Divider(c)
+			nui.Separator(c.Key("stitch-sep"), t, nui.SeparatorOptions{})
 
-		if ui.Button(c, "选择清单 manifest.json").Clicked() {
-			app.selectManifestFile()
-		}
-		manifestDisplay := app.manifestPath
-		if manifestDisplay == "" {
-			manifestDisplay = "未选择清单文件"
-		}
-		ui.Text(c, manifestDisplay).TextColor(ui.RGB(140, 150, 165))
-
-		ui.Divider(c)
-
-		if ui.Button(c, "指定拼接输出目录").Clicked() {
-			app.selectOutputDir()
-		}
-		outDisplay := app.outputDir
-		if outDisplay == "" {
-			outDisplay = "默认原切片目录/stitched_output"
-		}
-		ui.Text(c, outDisplay).TextColor(ui.RGB(140, 150, 165))
+			nui.Button(c.Key("stitch-output-dir"), t, "指定拼接输出目录", nui.ButtonOptions{
+				Variant: nui.Soft, Color: nui.Neutral, Leading: lucide.Folder(),
+			}).OnClick(func() { app.selectOutputDir() })
+			outDisplay := app.outputDir
+			if outDisplay == "" {
+				outDisplay = "默认原切片目录/stitched_output"
+			}
+			ui.Text(c, outDisplay).TextColor(t.Muted)
+		})
 	})
 }
 
@@ -3381,10 +3399,14 @@ func main() {
 		zoomStr:             "适应窗口",
 		showGridOverlay:     true,
 		sidebarVisible:      true,
+		nuConfig:            nui.DefaultApp(),
+		navTab:              "batch",
+		selectStates:        make(map[string]*nui.SelectState[string]),
 		statusMessage:       "就绪：请选择原图文件夹或直接拖拽图片文件夹到窗口",
 	}
 	app.placeholderBitmap = generatePlaceholderBitmap()
 	app.loadConfig()
+	app.initSelectOptions()
 
 	if len(os.Args) > 1 {
 		p := os.Args[1]
@@ -3405,6 +3427,7 @@ func main() {
 	}))
 
 	mygo.App.SetName("ImageTileCutter")
+	mygo.App.SetLanguages(nui.SupportedLocales()...)
 	if !mygo.App.RequestSingleInstanceLock() {
 		return
 	}
