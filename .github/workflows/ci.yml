@@ -61,5 +61,6 @@ jobs:
         with:
           name: ImageTileCutter-windows-amd64
           path: .verification/ci/ImageTileCutter.exe
+          include-hidden-files: true
           if-no-files-found: error
           retention-days: 7
