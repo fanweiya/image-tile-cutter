@@ -15,10 +15,7 @@ import (
 )
 
 func TestGigapixelDecodeAndScale(t *testing.T) {
-	testFile := `C:\测试\EB球测试集\A1_01_BF_merge_src.jpg`
-	if _, err := os.Stat(testFile); os.IsNotExist(err) {
-		t.Skip("Test directory not found, skipping integration test")
-	}
+	testFile := filepath.Join("testdata", "whole-well-bf.jpg")
 
 	t0 := time.Now()
 	f, err := os.Open(testFile)

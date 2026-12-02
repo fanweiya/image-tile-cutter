@@ -1,0 +1,65 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CGO_ENABLED: "0"
+  GOCACHE: ${{ github.workspace }}\.verification\go-cache
+  GOTMPDIR: ${{ github.workspace }}\.verification\tmp
+  TEMP: ${{ github.workspace }}\.verification\tmp
+  TMP: ${{ github.workspace }}\.verification\tmp
+  TMPDIR: ${{ github.workspace }}\.verification\tmp
+
+jobs:
+  windows:
+    name: Windows tests and build
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Prepare build directories
+        shell: pwsh
+        run: New-Item -ItemType Directory -Path .verification/tmp, .verification/go-cache, .verification/ci -Force | Out-Null
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Verify modules
+        run: go mod verify
+
+      - name: Check formatting
+        shell: pwsh
+        run: |
+          $unformatted = @(gofmt -l (git ls-files '*.go'))
+          if ($LASTEXITCODE -ne 0) { throw 'gofmt failed' }
+          if ($unformatted.Count -gt 0) { throw "Run gofmt on: $($unformatted -join ', ')" }
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Test
+        run: go test -count=1 -v ./...
+
+      - name: Embed Windows icon
+        run: go run github.com/akavel/rsrc@v0.10.2 -ico icon.ico -o rsrc.syso
+
+      - name: Build executable
+        run: go build -trimpath -ldflags "-s -w -H windowsgui" -o .verification/ci/ImageTileCutter.exe .
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ImageTileCutter-windows-amd64
+          path: .verification/ci/ImageTileCutter.exe
+          if-no-files-found: error
+          retention-days: 7
