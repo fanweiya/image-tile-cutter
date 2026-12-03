@@ -2066,7 +2066,7 @@ func (app *CutterApp) startStitching() {
 				app.statusMessage = fmt.Sprintf("拼接过程异常: %v", err)
 			}
 		} else {
-			app.statusMessage = fmt.Sprintf("大图反向拼接还原完成！已输出至: %s", app.outputDir)
+			app.statusMessage = fmt.Sprintf("按倍率拼接完成！已输出至: %s", app.outputDir)
 		}
 		app.mu.Unlock()
 		if app.win != nil {
@@ -3336,8 +3336,8 @@ func (app *CutterApp) renderManualROIConfigView(c *ui.Context, t nui.Theme) {
 func (app *CutterApp) renderStitchingConfigView(c *ui.Context, t nui.Theme) {
 	nui.Card(c.Key("stitch-card"), t, nui.CardOptions{
 		Variant:     nui.Soft,
-		Title:       "离散切片无损反向拼接",
-		Description: "根据切图时生成的 manifest.json 元数据清单，将小切片无缝重构恢复为原始巨幅全景图。",
+		Title:       "离散切片按倍率拼接",
+		Description: "根据 manifest.json 按源图和缩放倍率分别拼接，输出对应尺寸的 PNG；切片缺失或无法读取时会报告错误。",
 	}, func() {
 		ui.Column(c).Gap(10).Children(func() {
 			nui.Button(c.Key("select-manifest"), t, "选择清单 manifest.json", nui.ButtonOptions{

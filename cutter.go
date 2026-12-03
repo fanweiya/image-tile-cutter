@@ -13,6 +13,8 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -786,19 +788,27 @@ func saveImageFile(path string, img image.Image, format string, quality int) err
 	return png.Encode(f, img)
 }
 
-func downscaleImage(src image.Image, scale float64) image.Image {
+func scaledImageSize(width, height int, scale float64) (int, int) {
 	if scale >= 0.999 && scale <= 1.001 {
-		return src
+		return width, height
 	}
-	srcB := src.Bounds()
-	dstW := int(float64(srcB.Dx()) * scale)
-	dstH := int(float64(srcB.Dy()) * scale)
+	dstW := int(float64(width) * scale)
+	dstH := int(float64(height) * scale)
 	if dstW < 1 {
 		dstW = 1
 	}
 	if dstH < 1 {
 		dstH = 1
 	}
+	return dstW, dstH
+}
+
+func downscaleImage(src image.Image, scale float64) image.Image {
+	if scale >= 0.999 && scale <= 1.001 {
+		return src
+	}
+	srcB := src.Bounds()
+	dstW, dstH := scaledImageSize(srcB.Dx(), srcB.Dy(), scale)
 	dst := image.NewRGBA(image.Rect(0, 0, dstW, dstH))
 	xdraw.ApproxBiLinear.Scale(dst, dst.Bounds(), src, srcB, xdraw.Over, nil)
 	return dst
@@ -1072,22 +1082,85 @@ func ExecuteStitching(
 		return fmt.Errorf("empty manifest")
 	}
 
-	if err := os.MkdirAll(outputDir, 0755); err != nil {
-		progress.ErrorMessage = fmt.Sprintf("创建输出目录失败: %v", err)
+	fail := func(format string, args ...any) error {
+		err := fmt.Errorf(format, args...)
+		progress.ErrorMessage = err.Error()
 		return err
 	}
-
-	// Group tiles by source file
-	groups := make(map[string][]TileRecord)
-	for _, t := range manifest.Tiles {
-		groups[t.SourceFile] = append(groups[t.SourceFile], t)
+	type stitchKey struct {
+		source string
+		scale  float64
 	}
-
+	type stitchGroup struct {
+		origW, origH  int
+		width, height int
+		outputName    string
+		records       []TileRecord
+	}
+	groups := make(map[stitchKey]*stitchGroup)
+	var keys []stitchKey
+	outputNames := make(map[string]stitchKey)
+	maxInt := int(^uint(0) >> 1)
+	for _, rec := range manifest.Tiles {
+		scale := rec.Scale
+		// 旧清单未记录倍率；原尺寸附近的倍率沿用切图时的处理方式。
+		if scale == 0 || (scale >= 0.999 && scale <= 1.001) {
+			scale = 1
+		}
+		if scale <= 0 || math.IsNaN(scale) || math.IsInf(scale, 0) {
+			return fail("切片 %s 的缩放倍率无效: %v", rec.TileFile, rec.Scale)
+		}
+		if rec.SourceFile == "" || rec.OrigWidth <= 0 || rec.OrigHeight <= 0 {
+			return fail("切片 %s 的源图名称或尺寸无效", rec.TileFile)
+		}
+		if float64(rec.OrigWidth)*scale >= float64(maxInt) || float64(rec.OrigHeight)*scale >= float64(maxInt) {
+			return fail("切片 %s 的拼接尺寸超出支持范围", rec.TileFile)
+		}
+		width, height := scaledImageSize(rec.OrigWidth, rec.OrigHeight, scale)
+		if width > maxInt/4/height {
+			return fail("切片 %s 的拼接尺寸超出支持范围", rec.TileFile)
+		}
+		if rec.Width <= 0 || rec.Height <= 0 || rec.X < 0 || rec.Y < 0 ||
+			rec.Width > width || rec.Height > height || rec.X > width-rec.Width || rec.Y > height-rec.Height {
+			return fail("切片 %s 的坐标或尺寸超出 %dx%d 拼接画布", rec.TileFile, width, height)
+		}
+		key := stitchKey{source: rec.SourceFile, scale: scale}
+		group, exists := groups[key]
+		if !exists {
+			outName := "stitched_" + rec.SourceFile
+			if scale != 1 {
+				stem := strings.TrimSuffix(rec.SourceFile, filepath.Ext(rec.SourceFile))
+				outName = "stitched_" + stem + "_scale" + strconv.FormatFloat(scale, 'g', -1, 64) + "x.png"
+			} else if !strings.HasSuffix(strings.ToLower(outName), ".png") {
+				outName = strings.TrimSuffix(outName, filepath.Ext(outName)) + ".png"
+			}
+			nameKey := strings.ToLower(outName)
+			if previous, used := outputNames[nameKey]; used && previous != key {
+				return fail("切片 %s 的输出文件名与其他源图或倍率重复: %s", rec.TileFile, outName)
+			}
+			outputNames[nameKey] = key
+			group = &stitchGroup{origW: rec.OrigWidth, origH: rec.OrigHeight, width: width, height: height, outputName: outName}
+			groups[key] = group
+			keys = append(keys, key)
+		} else if rec.OrigWidth != group.origW || rec.OrigHeight != group.origH {
+			return fail("切片 %s 的源图尺寸与同组记录不一致", rec.TileFile)
+		}
+		group.records = append(group.records, rec)
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		if keys[i].source != keys[j].source {
+			return keys[i].source < keys[j].source
+		}
+		return keys[i].scale > keys[j].scale
+	})
+	if err := os.MkdirAll(outputDir, 0755); err != nil {
+		return fail("创建输出目录失败: %w", err)
+	}
 	tileBaseDir := filepath.Dir(manifestPath)
-	progress.TotalFiles = len(groups)
+	progress.TotalFiles = len(keys)
 	progress.ProcessedFiles = 0
 
-	for sourceName, records := range groups {
+	for _, key := range keys {
 		select {
 		case <-ctx.Done():
 			progress.ErrorMessage = "拼接任务已被取消"
@@ -1095,36 +1168,41 @@ func ExecuteStitching(
 		default:
 		}
 
-		progress.CurrentFile = sourceName
-		if len(records) == 0 {
-			continue
-		}
+		group := groups[key]
+		progress.CurrentFile = fmt.Sprintf("%s (%gx)", key.source, key.scale)
+		canvas := image.NewRGBA(image.Rect(0, 0, group.width, group.height))
 
-		origW := records[0].OrigWidth
-		origH := records[0].OrigHeight
-		canvas := image.NewRGBA(image.Rect(0, 0, origW, origH))
-
-		for _, rec := range records {
+		for _, rec := range group.records {
+			if err := ctx.Err(); err != nil {
+				progress.ErrorMessage = "拼接任务已被取消"
+				return err
+			}
 			tilePath := filepath.Join(tileBaseDir, rec.TileFile)
 			f, err := os.Open(longPath(tilePath))
 			if err != nil {
-				continue
+				return fail("读取切片失败 %s: %w", tilePath, err)
 			}
 			tileImg, _, err := image.Decode(f)
-			f.Close()
+			closeErr := f.Close()
 			if err != nil {
-				continue
+				return fail("解码切片失败 %s: %w", tilePath, err)
+			}
+			if closeErr != nil {
+				return fail("关闭切片文件失败 %s: %w", tilePath, closeErr)
+			}
+			if tileImg.Bounds().Dx() < rec.Width || tileImg.Bounds().Dy() < rec.Height {
+				return fail("切片尺寸不足 %s: 实际 %dx%d，清单要求 %dx%d", tilePath, tileImg.Bounds().Dx(), tileImg.Bounds().Dy(), rec.Width, rec.Height)
 			}
 
 			destRect := image.Rect(rec.X, rec.Y, rec.X+rec.Width, rec.Y+rec.Height)
-			draw.Draw(canvas, destRect, tileImg, image.Point{}, draw.Over)
+			draw.Draw(canvas, destRect, tileImg, tileImg.Bounds().Min, draw.Over)
 		}
 
-		outFileName := "stitched_" + sourceName
-		if !strings.HasSuffix(strings.ToLower(outFileName), ".png") {
-			outFileName = strings.TrimSuffix(outFileName, filepath.Ext(outFileName)) + ".png"
+		if err := ctx.Err(); err != nil {
+			progress.ErrorMessage = "拼接任务已被取消"
+			return err
 		}
-		destPath := filepath.Join(outputDir, outFileName)
+		destPath := filepath.Join(outputDir, group.outputName)
 		if err := saveImageFile(destPath, canvas, "png", 100); err != nil {
 			progress.ErrorMessage = fmt.Sprintf("保存拼接图像失败: %v", err)
 			return err
@@ -1133,6 +1211,10 @@ func ExecuteStitching(
 		atomic.AddInt32(&progress.ProcessedFiles, 1)
 	}
 
+	if err := ctx.Err(); err != nil {
+		progress.ErrorMessage = "拼接任务已被取消"
+		return err
+	}
 	return nil
 }
 
