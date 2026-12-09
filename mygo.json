@@ -1,12 +1,12 @@
 {
   "name": "ImageTileCutter",
   "identifier": "com.fanweiya.imagetilecutter",
-  "version": "0.2.4",
+  "version": "0.2.5",
   "icon": "resources/icon.png",
   "resourcesExclude": ["icon.ico", "icon.png"],
   "updates": {
     "publicKey": "7VSdnRY8AraVMUPabVPTe2fIY1bjjRKhiQ62ifPNOQw=",
-    "github": "fanweiya/image-tile-cutter"
+    "url": "https://pub-a10cccd3a68c4c18a5d4b3937de0dffd.r2.dev/image-tile-cutter"
   },
   "out": "build"
 }

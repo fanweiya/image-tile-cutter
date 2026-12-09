@@ -35,7 +35,7 @@ import (
 //go:embed icon.png
 var appIconPNG []byte
 
-const appVersion = "0.2.3"
+const appVersion = "0.2.5"
 
 // Tab identifiers
 const (
@@ -3421,7 +3421,6 @@ func main() {
 		}
 	}
 
-	useMirroredUpdates()
 	mygo.Use(updater.New(updater.Options{
 		Icon:     appIconPNG,
 		Language: "zh-Hans",
