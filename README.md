@@ -139,16 +139,26 @@
    go mod download
    ```
 
-3. 一键编译打包：
-   - 使用附带的自动化构建脚本：
-     ```cmd
-     .\build.bat
-     ```
-   - 或使用原生 Go 命令编译无控制台黑框版本：
-     ```bash
-     rsrc -ico icon.ico -o rsrc.syso
-     go build -ldflags "-s -w -H windowsgui" -o ImageTileCutter.exe .
-     ```
+3. 编译打包：
+   ```powershell
+   .\build.ps1
+   ```
+
+### 发布更新
+
+使用 Go、MyGo CLI、rsrc 与 Python，并安装统一发布器的依赖：
+
+```powershell
+python -m pip install -r 'C:\workspace\fanweiya相关\requirements-mygo-r2.txt'
+```
+
+发布环境需要配置 `MYGO_UPDATER_PRIVATE_KEY`、`AWS_ACCESS_KEY_ID` 和 `AWS_SECRET_ACCESS_KEY`。执行正式发布入口：
+
+```powershell
+.\build.ps1 -Upload
+```
+
+脚本构建一次程序，调用统一发布器上传并验证当前更新文件，更新清单发布成功后自动清理该项目的 R2 历史文件，仅保留最新版。差分更新基于上一个版本的完整包生成。GitHub Release 同时上传本次构建的 EXE、更新包、差分包、更新清单和 `build\SHA256SUMS`。
 
 ---
 

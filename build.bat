@@ -25,10 +25,12 @@ if %ERRORLEVEL% equ 0 (
     go build -ldflags "-s -w -H windowsgui" -o "ImageTileCutter.exe" .
 )
 set BUILD_CODE=%ERRORLEVEL%
+if not %BUILD_CODE% equ 0 exit /b %BUILD_CODE%
 
 if exist "build\windows-amd64\ImageTileCutter.exe" (
     taskkill /f /im ImageTileCutter.exe >nul 2>nul
     copy /y "build\windows-amd64\ImageTileCutter.exe" "ImageTileCutter.exe" >nul 2>nul
+    if errorlevel 1 exit /b 1
 )
 
 if %BUILD_CODE% equ 0 (
