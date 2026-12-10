@@ -158,7 +158,7 @@ python -m pip install -r 'C:\workspace\fanweiya相关\requirements-mygo-r2.txt'
 .\build.ps1 -Upload
 ```
 
-脚本构建一次程序，调用统一发布器上传并验证当前更新文件，更新清单发布成功后自动清理该项目的 R2 历史文件，仅保留最新版。差分更新基于上一个版本的完整包生成。GitHub Release 同时上传本次构建的 EXE、更新包、差分包、更新清单和 `build\SHA256SUMS`。
+脚本构建一次程序，调用统一发布器上传并验证当前更新文件，更新清单发布成功后自动清理该项目的 R2 历史文件，仅保留最新版。差分更新基于上一个版本的完整包生成。GitHub Release 同时上传本次构建的 EXE、更新包、差分包、更新清单和 `build\windows-amd64\SHA256SUMS`。
 
 ---
 
