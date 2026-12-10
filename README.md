@@ -146,7 +146,7 @@
 
 ### 发布更新
 
-使用 Go、MyGo CLI、rsrc 与 Python，并安装统一发布器的依赖：
+使用 Go、MyGo CLI、rsrc 与 Python，确保 `mygo` 命令位于 `PATH`，并安装统一发布器的依赖：
 
 ```powershell
 python -m pip install -r 'C:\workspace\fanweiya相关\requirements-mygo-r2.txt'

@@ -2,6 +2,7 @@ param([switch]$Upload)
 
 $ErrorActionPreference = 'Stop'
 Set-Location -LiteralPath $PSScriptRoot
+Get-Command mygo -CommandType Application -ErrorAction Stop | Out-Null
 $temporaryDirectory = Join-Path $PSScriptRoot '.verification\tmp'
 New-Item -ItemType Directory -Path $temporaryDirectory -Force | Out-Null
 foreach ($name in 'TEMP', 'TMP', 'TMPDIR', 'GOTMPDIR') {
