@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"image"
 	"image/color"
@@ -332,6 +333,9 @@ func calculateCrops(imgW, imgH int, cfg TileConfig) []CropRect {
 		}
 		if cols <= 0 {
 			cols = 3
+		}
+		if rows > imgH || cols > imgW {
+			return nil
 		}
 		cellW := imgW / cols
 		cellH := imgH / rows
@@ -810,16 +814,16 @@ func saveImageFile(path string, img image.Image, format string, quality int) err
 	if err != nil {
 		return err
 	}
-	defer f.Close()
-
-	if strings.ToLower(format) == "jpg" || strings.ToLower(format) == "jpeg" {
+	if strings.EqualFold(format, "jpg") || strings.EqualFold(format, "jpeg") {
 		q := quality
 		if q <= 0 || q > 100 {
 			q = 90
 		}
-		return jpeg.Encode(f, img, &jpeg.Options{Quality: q})
+		err = jpeg.Encode(f, img, &jpeg.Options{Quality: q})
+	} else {
+		err = png.Encode(f, img)
 	}
-	return png.Encode(f, img)
+	return errors.Join(err, f.Close())
 }
 
 func scaledImageSize(width, height int, scale float64) (int, int) {
@@ -857,6 +861,9 @@ func validateTileConfig(cfg TileConfig) error {
 	case ModeSlidingWindow:
 		if cfg.TileWidth <= 0 || cfg.TileHeight <= 0 || cfg.OverlapX < 0 || cfg.OverlapY < 0 || cfg.OverlapX >= cfg.TileWidth || cfg.OverlapY >= cfg.TileHeight {
 			return fmt.Errorf("切片尺寸或重叠参数无效：%d×%d，重叠 %d×%d", cfg.TileWidth, cfg.TileHeight, cfg.OverlapX, cfg.OverlapY)
+		}
+		if cfg.EdgeMode == EdgePad && cfg.TileWidth > math.MaxInt/4/cfg.TileHeight {
+			return fmt.Errorf("填充尺寸超出图像内存范围：%d×%d", cfg.TileWidth, cfg.TileHeight)
 		}
 	case ModeManualROI:
 		if cfg.UsePolygonROI && cfg.PolygonROI.Empty() {
@@ -970,13 +977,7 @@ func ExecuteBatchSlicing(
 
 	var allRecords []TileRecord
 
-	numWorkers := runtime.NumCPU()
-	if numWorkers > 8 {
-		numWorkers = 8
-	}
-	if numWorkers < 2 {
-		numWorkers = 2
-	}
+	numWorkers := min(8, max(2, runtime.NumCPU()))
 
 	scales := cfg.MultiScales
 	if len(scales) == 0 {
@@ -1011,6 +1012,14 @@ func ExecuteBatchSlicing(
 		bounds := srcImg.Bounds()
 		imgW := bounds.Dx()
 		imgH := bounds.Dy()
+		if cfg.Mode == ModeGrid {
+			for _, scale := range scales {
+				w, h := scaledImageSize(imgW, imgH, scale)
+				if cfg.GridRows > h || cfg.GridCols > w {
+					return progress.fail(fmt.Errorf("网格 %d 行 %d 列超出图像 %s 在倍率 %g 的尺寸 %d×%d", cfg.GridRows, cfg.GridCols, path, scale, w, h))
+				}
+			}
+		}
 		baseName := strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
 		ext := ".png"
 		if strings.ToLower(cfg.OutputFormat) == "jpg" {
@@ -1050,26 +1059,16 @@ func ExecuteBatchSlicing(
 			strokes := ScaleStrokes(fileStrokes, sc)
 
 			crops := calculateCrops(workW, workH, scaleCfg)
-			cropChan := make(chan CropRect, len(crops))
-			for _, crop := range crops {
-				cropChan <- crop
-			}
-			close(cropChan)
-
 			var tileWg sync.WaitGroup
-			var localMu sync.Mutex
-			var localRecords []TileRecord
-
-			for w := 0; w < numWorkers; w++ {
-				tileWg.Add(1)
-				go func() {
-					defer tileWg.Done()
-					for crop := range cropChan {
-						select {
-						case <-ctx.Done():
+			// 每个切片只由一个工作协程处理，按原始顺序汇总清单。
+			records := make([]TileRecord, len(crops))
+			for worker := range min(numWorkers, len(crops)) {
+				tileWg.Go(func() {
+					for i := worker; i < len(crops); i += numWorkers {
+						if ctx.Err() != nil {
 							return
-						default:
 						}
+						crop := crops[i]
 
 						// 框选命中的切片按最后一笔的去留处理，未命中的交给质量过滤等既有规则
 						if !StrokeDecision(strokes, crop.Bounds) {
@@ -1080,7 +1079,7 @@ func ExecuteBatchSlicing(
 							continue
 						}
 
-						padEdge := scaleCfg.EdgeMode == EdgePad
+						padEdge := scaleCfg.Mode == ModeSlidingWindow && scaleCfg.EdgeMode == EdgePad
 						tileImg := cropSubImage(workImg, crop.Bounds, scaleCfg.TileWidth, scaleCfg.TileHeight, padEdge)
 						if scaleCfg.Mode == ModeManualROI && scaleCfg.UsePolygonROI && !scaleCfg.PolygonROI.Empty() {
 							// 多边形选区：外接矩形裁切后把多边形外的像素置为透明
@@ -1106,7 +1105,7 @@ func ExecuteBatchSlicing(
 							relTilePath = filepath.Join(fmt.Sprintf("scale_%.2fx", sc), tileFileName)
 						}
 
-						rec := TileRecord{
+						records[i] = TileRecord{
 							SourceFile: filepath.Base(path),
 							TileFile:   relTilePath,
 							Scale:      sc,
@@ -1119,12 +1118,9 @@ func ExecuteBatchSlicing(
 							OrigWidth:  imgW,
 							OrigHeight: imgH,
 						}
-						localMu.Lock()
-						localRecords = append(localRecords, rec)
-						localMu.Unlock()
 						progress.update(func(s *ProgressSnapshot) { s.TotalTiles++ })
 					}
-				}()
+				})
 			}
 			tileWg.Wait()
 			select {
@@ -1133,7 +1129,11 @@ func ExecuteBatchSlicing(
 			default:
 			}
 
-			allRecords = append(allRecords, localRecords...)
+			for _, record := range records {
+				if record.TileFile != "" {
+					allRecords = append(allRecords, record)
+				}
+			}
 		}
 
 		srcImg = nil

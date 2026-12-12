@@ -98,6 +98,48 @@ func TestEngineeringInvalidBatchConfiguration(t *testing.T) {
 	}
 }
 
+func TestGridAndROIKeepActualDimensions(t *testing.T) {
+	for _, mode := range []SliceMode{ModeGrid, ModeManualROI} {
+		dir := stitchingTempDir(t)
+		cfg := TileConfig{Mode: mode, GridRows: 1, GridCols: 1, EdgeMode: EdgePad,
+			TileWidth: 32, TileHeight: 32, MultiScales: []float64{0.01},
+			ROI: image.Rect(0, 0, 5000, 5000), OutputFormat: "png"}
+		if err := ExecuteBatchSlicing(t.Context(), "testdata", dir, cfg, &ProgressStats{}); err != nil {
+			t.Fatal(err)
+		}
+		raw, err := os.ReadFile(filepath.Join(dir, "manifest.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var m SliceManifest
+		if err := json.Unmarshal(raw, &m); err != nil || len(m.Tiles) != 1 {
+			t.Fatalf("切片清单错误: %v %+v", err, m)
+		}
+		tile := m.Tiles[0]
+		f, err := os.Open(filepath.Join(dir, tile.TileFile))
+		if err != nil {
+			t.Fatal(err)
+		}
+		size, _, err := image.DecodeConfig(f)
+		f.Close()
+		if err != nil || size.Width != tile.Width || size.Height != tile.Height {
+			t.Errorf("%s 清单 %d×%d 文件 %d×%d 错误 %v", mode, tile.Width, tile.Height, size.Width, size.Height, err)
+		}
+	}
+}
+
+func TestGridCannotGenerateZeroHeightTiles(t *testing.T) {
+	cfg := TileConfig{Mode: ModeGrid, GridRows: 79, GridCols: 1, MultiScales: []float64{0.01}, OutputFormat: "png"}
+	dir := stitchingTempDir(t)
+	err := ExecuteBatchSlicing(t.Context(), "testdata", dir, cfg, &ProgressStats{})
+	if err == nil || !strings.Contains(err.Error(), "79×78") {
+		t.Fatalf("网格超出缩放图像时未报告尺寸: %v", err)
+	}
+	if files, err := os.ReadDir(dir); err != nil || len(files) > 0 {
+		t.Fatalf("无效网格产生了输出: %v %v", files, err)
+	}
+}
+
 var engineeringFiltered bool
 
 func TestEngineeringConcurrentProgressSnapshots(t *testing.T) {

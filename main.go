@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -1914,13 +1915,10 @@ func (app *CutterApp) estimateTiles() {
 	// 非 100% 倍率没有对应预览，只计框选与选区过滤，实际产出可能略少。
 	totalPerImage := 0
 	for _, sc := range cfg.MultiScales {
-		workW := int(float64(app.origWidth) * sc)
-		workH := int(float64(app.origHeight) * sc)
-		if workW < 1 {
-			workW = 1
-		}
-		if workH < 1 {
-			workH = 1
+		workW, workH := scaledImageSize(app.origWidth, app.origHeight, sc)
+		if cfg.Mode == ModeGrid && (cfg.GridRows > workH || cfg.GridCols > workW) {
+			app.statusMessage = fmt.Sprintf("网格超出倍率 %g 的图像尺寸 %d×%d", sc, workW, workH)
+			return
 		}
 		scaleCfg := scaledTileConfig(cfg, sc)
 		strokes := ScaleStrokes(currentStrokes, sc)
@@ -1993,6 +1991,13 @@ func (app *CutterApp) startBatchSlicing() {
 		app.mu.Unlock()
 		return
 	}
+	// 后台任务持有启动时的选区，界面仍可编辑下一次任务的笔迹。
+	cfg.PolygonROI = slices.Clone(cfg.PolygonROI)
+	strokes := make(map[string][]SelectionStroke, len(cfg.StrokesByFile))
+	for name, items := range cfg.StrokesByFile {
+		strokes[name] = slices.Clone(items)
+	}
+	cfg.StrokesByFile = strokes
 	ctx, cancel := context.WithCancel(context.Background())
 	app.cancelFunc = cancel
 	taskInput, taskOutput := app.inputDir, app.outputDir
