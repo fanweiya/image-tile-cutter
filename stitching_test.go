@@ -170,7 +170,7 @@ func TestExecuteStitchingRealImage(t *testing.T) {
 			outputDir := stitchingTempDir(t)
 			var progress ProgressStats
 			err := ExecuteStitching(t.Context(), manifestPath, outputDir, &progress)
-			if err == nil || progress.ErrorMessage == "" {
+			if err == nil || progress.Snapshot().ErrorMessage == "" {
 				t.Fatal("非法或无法读取的切片必须报告错误")
 			}
 			if !strings.Contains(err.Error(), record.TileFile) {

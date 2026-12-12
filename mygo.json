@@ -1,7 +1,7 @@
 {
   "name": "ImageTileCutter",
   "identifier": "com.fanweiya.imagetilecutter",
-  "version": "0.2.6",
+  "version": "0.2.7",
   "icon": "resources/icon.png",
   "resourcesExclude": ["icon.ico", "icon.png"],
   "updates": {

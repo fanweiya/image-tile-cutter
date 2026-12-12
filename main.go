@@ -35,7 +35,7 @@ import (
 //go:embed icon.png
 var appIconPNG []byte
 
-const appVersion = "0.2.6"
+const appVersion = "0.2.7"
 
 // Tab identifiers
 const (
@@ -1989,28 +1989,18 @@ func (app *CutterApp) startBatchSlicing() {
 	app.saveConfig()
 
 	app.mu.Lock()
-	if app.progress.IsRunning {
+	if app.cancelFunc != nil {
 		app.mu.Unlock()
 		return
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	app.cancelFunc = cancel
-	totalFiles := len(app.imageFiles)
-	if singleOnly {
-		totalFiles = 1
-	}
-	app.progress = ProgressStats{
-		TotalFiles:     totalFiles,
-		ProcessedFiles: 0,
-		TotalTiles:     0,
-		IsRunning:      true,
-	}
+	taskInput, taskOutput := app.inputDir, app.outputDir
 	app.mu.Unlock()
 
 	go func() {
-		err := ExecuteBatchSlicing(ctx, app.inputDir, app.outputDir, cfg, &app.progress)
+		err := ExecuteBatchSlicing(ctx, taskInput, taskOutput, cfg, &app.progress)
 		app.mu.Lock()
-		app.progress.IsRunning = false
 		app.cancelFunc = nil
 		if err != nil {
 			if ctx.Err() != nil {
@@ -2019,12 +2009,8 @@ func (app *CutterApp) startBatchSlicing() {
 				app.statusMessage = fmt.Sprintf("切图过程异常: %v", err)
 			}
 		} else {
-			failedInfo := ""
-			if app.progress.FailedFiles > 0 || app.progress.FailedTiles > 0 {
-				failedInfo = fmt.Sprintf("（异常跳过图片: %d 张，失败切片: %d 个）", app.progress.FailedFiles, app.progress.FailedTiles)
-			}
-			app.statusMessage = fmt.Sprintf("切图全部完成！共处理 %d 张图像，生成 %d 个切片%s，清单已写入 manifest.json",
-				app.progress.ProcessedFiles, app.progress.TotalTiles, failedInfo)
+			state := app.progress.Snapshot()
+			app.statusMessage = fmt.Sprintf("切图全部完成！共处理 %d 张图像，生成 %d 个切片，清单已写入 manifest.json", state.ProcessedFiles, state.TotalTiles)
 		}
 		app.mu.Unlock()
 		if app.win != nil {
@@ -2043,21 +2029,18 @@ func (app *CutterApp) startStitching() {
 	}
 
 	app.mu.Lock()
-	if app.progress.IsRunning {
+	if app.cancelFunc != nil {
 		app.mu.Unlock()
 		return
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	app.cancelFunc = cancel
-	app.progress = ProgressStats{
-		IsRunning: true,
-	}
+	taskManifest, taskOutput := app.manifestPath, app.outputDir
 	app.mu.Unlock()
 
 	go func() {
-		err := ExecuteStitching(ctx, app.manifestPath, app.outputDir, &app.progress)
+		err := ExecuteStitching(ctx, taskManifest, taskOutput, &app.progress)
 		app.mu.Lock()
-		app.progress.IsRunning = false
 		app.cancelFunc = nil
 		if err != nil {
 			if ctx.Err() != nil {
@@ -2066,7 +2049,7 @@ func (app *CutterApp) startStitching() {
 				app.statusMessage = fmt.Sprintf("拼接过程异常: %v", err)
 			}
 		} else {
-			app.statusMessage = fmt.Sprintf("按倍率拼接完成！已输出至: %s", app.outputDir)
+			app.statusMessage = fmt.Sprintf("按倍率拼接完成！已输出至: %s", taskOutput)
 		}
 		app.mu.Unlock()
 		if app.win != nil {
@@ -2346,7 +2329,7 @@ func (app *CutterApp) view(c *ui.Context) {
 		}
 	}
 	if c.Shortcut(0, ui.KeyEnter) && !c.ShortcutRepeated() {
-		if !app.progress.IsRunning {
+		if !app.progress.Snapshot().IsRunning {
 			if app.activeTab == TabBatchSlice {
 				app.startBatchSlicing()
 			} else if app.activeTab == TabManualROI {
@@ -2888,18 +2871,19 @@ func (app *CutterApp) view(c *ui.Context) {
 		nui.Separator(c.Key("bottom-separator"), t, nui.SeparatorOptions{})
 
 		// 4. 执行按钮、任务进度与状态提示
+		progress := app.progress.Snapshot()
 		ui.Column(c).Padding(10, 16).Gap(8).Children(func() {
 			ui.Row(c).Wrap().Gap(10).AlignItems(ui.Center).Children(func() {
-				if app.progress.IsRunning {
+				if progress.IsRunning {
 					nui.Button(c.Key("stop-task"), t, "终止切图任务", nui.ButtonOptions{
 						Variant: nui.Solid, Color: nui.Error, Leading: lucide.CircleStop(),
 					}).OnClick(func() { app.stopTask() })
 					statusStr := fmt.Sprintf("正在切分处理中: %d / %d 张原图 | 已产生 %d 个切片...",
-						app.progress.ProcessedFiles, app.progress.TotalFiles, app.progress.TotalTiles)
+						progress.ProcessedFiles, progress.TotalFiles, progress.TotalTiles)
 					ui.Text(c, statusStr).TextColor(t.Warning).FontWeight(600)
-					if app.progress.TotalFiles > 0 {
-						nui.Progress(c.Key("task-progress"), t, float64(app.progress.ProcessedFiles), nui.ProgressOptions{
-							Label: "切图任务进度", Max: nui.Set(float64(app.progress.TotalFiles)), Color: nui.Primary,
+					if progress.TotalFiles > 0 {
+						nui.Progress(c.Key("task-progress"), t, float64(progress.ProcessedFiles), nui.ProgressOptions{
+							Label: "切图任务进度", Max: nui.Set(float64(progress.TotalFiles)), Color: nui.Primary,
 						}).Width(180)
 					}
 				} else {

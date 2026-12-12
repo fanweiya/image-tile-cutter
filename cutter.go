@@ -9,6 +9,7 @@ import (
 	"image/draw"
 	"image/jpeg"
 	"image/png"
+	"log"
 	"math"
 	"os"
 	"path/filepath"
@@ -17,7 +18,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	_ "golang.org/x/image/bmp"
@@ -244,7 +244,7 @@ type CropRect struct {
 	Bounds image.Rectangle
 }
 
-type ProgressStats struct {
+type ProgressSnapshot struct {
 	TotalFiles     int
 	ProcessedFiles int32
 	TotalTiles     int32
@@ -254,21 +254,49 @@ type ProgressStats struct {
 	IsRunning      bool
 	ErrorMessage   string
 	Failures       []string
-	mu             sync.Mutex
+}
+
+type ProgressStats struct {
+	mu    sync.Mutex
+	state ProgressSnapshot
+}
+
+func (p *ProgressStats) begin() error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.state.IsRunning {
+		return fmt.Errorf("进度对象已经有任务正在运行")
+	}
+	p.state = ProgressSnapshot{IsRunning: true}
+	return nil
+}
+
+func (p *ProgressStats) update(change func(*ProgressSnapshot)) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	change(&p.state)
+}
+
+func (p *ProgressStats) Snapshot() ProgressSnapshot {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	result := p.state
+	result.Failures = append([]string(nil), result.Failures...)
+	return result
+}
+
+func (p *ProgressStats) fail(err error) error {
+	p.update(func(s *ProgressSnapshot) { s.ErrorMessage = err.Error() })
+	log.Printf("图像任务失败：%v", err)
+	return err
 }
 
 func (p *ProgressStats) AddFailure(msg string) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.Failures = append(p.Failures, msg)
+	p.update(func(s *ProgressSnapshot) { s.Failures = append(s.Failures, msg) })
 }
 
 func (p *ProgressStats) GetFailures() []string {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	copied := make([]string, len(p.Failures))
-	copy(copied, p.Failures)
-	return copied
+	return p.Snapshot().Failures
 }
 
 func calculateCrops(imgW, imgH int, cfg TileConfig) []CropRect {
@@ -543,15 +571,15 @@ func newFastPixelReader(img image.Image) fastPixelReader {
 
 func (r *fastPixelReader) lum(x, y int) float64 {
 	if r.rgba != nil {
-		i := y*r.rgba.Stride + x*4
+		i := r.rgba.PixOffset(x, y)
 		return (0.299*float64(r.rgba.Pix[i]) + 0.587*float64(r.rgba.Pix[i+1]) + 0.114*float64(r.rgba.Pix[i+2]))
 	}
 	if r.nrgba != nil {
-		i := y*r.nrgba.Stride + x*4
+		i := r.nrgba.PixOffset(x, y)
 		return (0.299*float64(r.nrgba.Pix[i]) + 0.587*float64(r.nrgba.Pix[i+1]) + 0.114*float64(r.nrgba.Pix[i+2]))
 	}
 	if r.gray != nil {
-		i := y*r.gray.Stride + x
+		i := r.gray.PixOffset(x, y)
 		return float64(r.gray.Pix[i])
 	}
 	if r.ycbcr != nil {
@@ -570,6 +598,9 @@ var metricBufferPool = sync.Pool{
 }
 
 func computeTileMetrics(img image.Image, rect image.Rectangle, cfg TileConfig) TileMetrics {
+	if img == nil || !rect.In(img.Bounds()) && !rect.Empty() {
+		panic(fmt.Sprintf("质量计算区域超出图像范围：%v", rect))
+	}
 	var metrics TileMetrics
 	w := rect.Dx()
 	h := rect.Dy()
@@ -744,6 +775,9 @@ func computeOtsuThreshold(hist *[256]int, total int) int {
 }
 
 func isBlankOrUniform(img image.Image, rect image.Rectangle, cfg TileConfig) bool {
+	if !cfg.FilterBlank && !cfg.FilterVariance && !cfg.FilterLaplacianBlur && !cfg.FilterForeground {
+		return false
+	}
 	return computeTileMetrics(img, rect, cfg).IsFiltered
 }
 
@@ -814,34 +848,98 @@ func downscaleImage(src image.Image, scale float64) image.Image {
 	return dst
 }
 
+func validateTileConfig(cfg TileConfig) error {
+	switch cfg.Mode {
+	case ModeGrid:
+		if cfg.GridRows <= 0 || cfg.GridCols <= 0 {
+			return fmt.Errorf("网格行列数必须大于零：%d×%d", cfg.GridRows, cfg.GridCols)
+		}
+	case ModeSlidingWindow:
+		if cfg.TileWidth <= 0 || cfg.TileHeight <= 0 || cfg.OverlapX < 0 || cfg.OverlapY < 0 || cfg.OverlapX >= cfg.TileWidth || cfg.OverlapY >= cfg.TileHeight {
+			return fmt.Errorf("切片尺寸或重叠参数无效：%d×%d，重叠 %d×%d", cfg.TileWidth, cfg.TileHeight, cfg.OverlapX, cfg.OverlapY)
+		}
+	case ModeManualROI:
+		if cfg.UsePolygonROI && cfg.PolygonROI.Empty() {
+			return fmt.Errorf("多边形选区至少需要三个顶点")
+		}
+	default:
+		return fmt.Errorf("不支持的切图模式：%q", cfg.Mode)
+	}
+	format := strings.ToLower(cfg.OutputFormat)
+	if format != "" && format != "png" && format != "jpg" && format != "jpeg" {
+		return fmt.Errorf("不支持的输出格式：%q", cfg.OutputFormat)
+	}
+	if (format == "jpg" || format == "jpeg") && (cfg.JpegQuality < 1 || cfg.JpegQuality > 100) {
+		return fmt.Errorf("JPEG 质量必须在 1 到 100：%d", cfg.JpegQuality)
+	}
+	if cfg.FilterBlank && (math.IsNaN(cfg.BlankThreshold) || math.IsInf(cfg.BlankThreshold, 0) || cfg.BlankThreshold < 0 || cfg.BlankThreshold > 1) {
+		return fmt.Errorf("空白比例阈值必须在 0 到 1：%g", cfg.BlankThreshold)
+	}
+	if cfg.FilterVariance && (math.IsNaN(cfg.MinVariance) || math.IsInf(cfg.MinVariance, 0) || cfg.MinVariance < 0) {
+		return fmt.Errorf("纹理阈值必须为有限非负数：%g", cfg.MinVariance)
+	}
+	if cfg.FilterLaplacianBlur && (math.IsNaN(cfg.MinLaplacianVar) || math.IsInf(cfg.MinLaplacianVar, 0) || cfg.MinLaplacianVar < 0) {
+		return fmt.Errorf("清晰度阈值必须为有限非负数：%g", cfg.MinLaplacianVar)
+	}
+	if cfg.FilterForeground && (math.IsNaN(cfg.MinForegroundRatio) || math.IsInf(cfg.MinForegroundRatio, 0) || cfg.MinForegroundRatio < 0 || cfg.MinForegroundRatio > 1) {
+		return fmt.Errorf("前景比例阈值必须在 0 到 1：%g", cfg.MinForegroundRatio)
+	}
+	scales := make(map[string]float64, len(cfg.MultiScales))
+	for _, scale := range cfg.MultiScales {
+		if math.IsNaN(scale) || math.IsInf(scale, 0) || scale <= 0 || scale > 1 {
+			return fmt.Errorf("缩放倍率必须大于零且不超过 1：%g", scale)
+		}
+		name := fmt.Sprintf("%.2f", scale)
+		if previous, exists := scales[name]; exists {
+			return fmt.Errorf("缩放倍率生成相同的输出目录：%g 与 %g", previous, scale)
+		}
+		scales[name] = scale
+	}
+	return nil
+}
+
 func ExecuteBatchSlicing(
 	ctx context.Context,
 	inputDir, outputDir string,
 	cfg TileConfig,
 	progress *ProgressStats,
 ) error {
-	progress.IsRunning = true
-	progress.ProcessedFiles = 0
-	progress.TotalTiles = 0
-	progress.ErrorMessage = ""
-	defer func() { progress.IsRunning = false }()
+	if ctx == nil || progress == nil {
+		return fmt.Errorf("批处理需要 context 和进度对象")
+	}
+	if err := validateTileConfig(cfg); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	workerErrors := make(chan error, 1)
+	cfg.OutputFormat = strings.ToLower(cfg.OutputFormat)
+	if cfg.OutputFormat == "jpeg" {
+		cfg.OutputFormat = "jpg"
+	}
+	if err := progress.begin(); err != nil {
+		return err
+	}
+	defer progress.update(func(s *ProgressSnapshot) { s.IsRunning = false })
 
 	if err := os.MkdirAll(outputDir, 0755); err != nil {
-		progress.ErrorMessage = fmt.Sprintf("创建输出目录失败: %v", err)
-		return err
+		return progress.fail(fmt.Errorf("创建输出目录 %s：%w", outputDir, err))
 	}
 
 	var files []string
 	if cfg.OnlyFile != "" {
 		// 仅处理指定的单张图片，不扫描整个输入目录
-		if _, err := os.Stat(longPath(cfg.OnlyFile)); err == nil {
-			files = append(files, cfg.OnlyFile)
+		if _, err := os.Stat(longPath(cfg.OnlyFile)); err != nil {
+			return progress.fail(fmt.Errorf("读取指定图像 %s：%w", cfg.OnlyFile, err))
 		}
+		files = append(files, cfg.OnlyFile)
 	} else {
 		entries, err := os.ReadDir(inputDir)
 		if err != nil {
-			progress.ErrorMessage = fmt.Sprintf("读取输入目录失败: %v", err)
-			return err
+			return progress.fail(fmt.Errorf("读取输入目录 %s：%w", inputDir, err))
 		}
 
 		for _, entry := range entries {
@@ -856,13 +954,20 @@ func ExecuteBatchSlicing(
 	}
 
 	if len(files) == 0 {
-		progress.ErrorMessage = "输入目录中未找到支持的图像文件"
-		return fmt.Errorf("no supported image files found")
+		return progress.fail(fmt.Errorf("输入目录中未找到支持的图像文件：%s", inputDir))
+	}
+	stems := make(map[string]string, len(files))
+	for _, path := range files {
+		name := filepath.Base(path)
+		stem := strings.ToLower(strings.TrimSuffix(name, filepath.Ext(name)))
+		if previous, exists := stems[stem]; exists {
+			return progress.fail(fmt.Errorf("输入文件的切片输出名称重复：%s 与 %s", previous, name))
+		}
+		stems[stem] = name
 	}
 
-	progress.TotalFiles = len(files)
+	progress.update(func(s *ProgressSnapshot) { s.TotalFiles = len(files) })
 
-	var mu sync.Mutex
 	var allRecords []TileRecord
 
 	numWorkers := runtime.NumCPU()
@@ -881,27 +986,26 @@ func ExecuteBatchSlicing(
 	for _, path := range files {
 		select {
 		case <-ctx.Done():
-			progress.ErrorMessage = "批处理任务已被用户取消"
-			return ctx.Err()
+			return progress.fail(ctx.Err())
 		default:
 		}
 
-		progress.CurrentFile = filepath.Base(path)
+		progress.update(func(s *ProgressSnapshot) { s.CurrentFile = filepath.Base(path) })
 
 		imgFile, err := os.Open(longPath(path))
 		if err != nil {
-			atomic.AddInt32(&progress.ProcessedFiles, 1)
-			atomic.AddInt32(&progress.FailedFiles, 1)
-			progress.AddFailure(fmt.Sprintf("文件打开失败: %s (%v)", filepath.Base(path), err))
-			continue
+			progress.update(func(s *ProgressSnapshot) { s.ProcessedFiles++; s.FailedFiles++ })
+			failure := fmt.Errorf("打开图像 %s：%w", path, err)
+			progress.AddFailure(failure.Error())
+			return progress.fail(failure)
 		}
 		srcImg, _, err := image.Decode(imgFile)
 		imgFile.Close()
 		if err != nil {
-			atomic.AddInt32(&progress.ProcessedFiles, 1)
-			atomic.AddInt32(&progress.FailedFiles, 1)
-			progress.AddFailure(fmt.Sprintf("文件解码失败: %s (%v)", filepath.Base(path), err))
-			continue
+			progress.update(func(s *ProgressSnapshot) { s.ProcessedFiles++; s.FailedFiles++ })
+			failure := fmt.Errorf("解码图像 %s：%w", path, err)
+			progress.AddFailure(failure.Error())
+			return progress.fail(failure)
 		}
 
 		bounds := srcImg.Bounds()
@@ -919,8 +1023,7 @@ func ExecuteBatchSlicing(
 		for _, sc := range scales {
 			select {
 			case <-ctx.Done():
-				progress.ErrorMessage = "批处理任务已被用户取消"
-				return ctx.Err()
+				return progress.fail(ctx.Err())
 			default:
 			}
 
@@ -934,7 +1037,9 @@ func ExecuteBatchSlicing(
 				targetDir = outputDir
 				tilePrefix = baseName
 			}
-			_ = os.MkdirAll(targetDir, 0755)
+			if err := os.MkdirAll(targetDir, 0755); err != nil {
+				return progress.fail(fmt.Errorf("创建切片目录 %s：%w", targetDir, err))
+			}
 
 			workImg := downscaleImage(srcImg, sc)
 			workBounds := workImg.Bounds()
@@ -985,9 +1090,15 @@ func ExecuteBatchSlicing(
 						tileFileName := fmt.Sprintf("%s_r%d_c%d_x%d_y%d%s", tilePrefix, crop.Row, crop.Col, crop.Bounds.Min.X, crop.Bounds.Min.Y, ext)
 						tileDestPath := filepath.Join(targetDir, tileFileName)
 						if err := saveImageFile(tileDestPath, tileImg, scaleCfg.OutputFormat, scaleCfg.JpegQuality); err != nil {
-							atomic.AddInt32(&progress.FailedTiles, 1)
-							progress.AddFailure(fmt.Sprintf("切片写盘失败: %s (%v)", tileFileName, err))
-							continue
+							progress.update(func(s *ProgressSnapshot) { s.FailedTiles++ })
+							failure := fmt.Errorf("写入切片 %s，源图像 %s：%w", tileDestPath, path, err)
+							progress.AddFailure(failure.Error())
+							select {
+							case workerErrors <- failure:
+							default:
+							}
+							cancel()
+							return
 						}
 
 						relTilePath := tileFileName
@@ -1011,46 +1122,47 @@ func ExecuteBatchSlicing(
 						localMu.Lock()
 						localRecords = append(localRecords, rec)
 						localMu.Unlock()
-						atomic.AddInt32(&progress.TotalTiles, 1)
+						progress.update(func(s *ProgressSnapshot) { s.TotalTiles++ })
 					}
 				}()
 			}
 			tileWg.Wait()
+			select {
+			case failure := <-workerErrors:
+				return progress.fail(failure)
+			default:
+			}
 
-			mu.Lock()
 			allRecords = append(allRecords, localRecords...)
-			mu.Unlock()
 		}
 
 		srcImg = nil
-		atomic.AddInt32(&progress.ProcessedFiles, 1)
+		progress.update(func(s *ProgressSnapshot) { s.ProcessedFiles++ })
 	}
 
 	if ctx.Err() != nil {
-		progress.ErrorMessage = "批处理任务已被用户取消"
-		return ctx.Err()
+		return progress.fail(ctx.Err())
 	}
 
+	state := progress.Snapshot()
 	manifest := SliceManifest{
 		CreatedAt:    time.Now().Format("2006-01-02 15:04:05"),
 		SourceDir:    inputDir,
 		OutputDir:    outputDir,
 		TotalTiles:   len(allRecords),
 		TotalImages:  len(files),
-		FailedTiles:  int(atomic.LoadInt32(&progress.FailedTiles)),
-		FailedImages: int(atomic.LoadInt32(&progress.FailedFiles)),
+		FailedTiles:  int(state.FailedTiles),
+		FailedImages: int(state.FailedFiles),
 		Failures:     progress.GetFailures(),
 		Tiles:        allRecords,
 	}
 
 	manifestData, err := json.MarshalIndent(manifest, "", "  ")
 	if err != nil {
-		progress.ErrorMessage = fmt.Sprintf("序列化清单失败: %v", err)
-		return err
+		return progress.fail(fmt.Errorf("序列化切片清单：%w", err))
 	}
 	if err := os.WriteFile(filepath.Join(outputDir, "manifest.json"), manifestData, 0644); err != nil {
-		progress.ErrorMessage = fmt.Sprintf("写入清单失败: %v", err)
-		return err
+		return progress.fail(fmt.Errorf("写入清单 %s：%w", filepath.Join(outputDir, "manifest.json"), err))
 	}
 
 	return nil
@@ -1061,31 +1173,33 @@ func ExecuteStitching(
 	manifestPath, outputDir string,
 	progress *ProgressStats,
 ) error {
-	progress.IsRunning = true
-	progress.ErrorMessage = ""
-	defer func() { progress.IsRunning = false }()
+	if ctx == nil || progress == nil {
+		return fmt.Errorf("拼接需要 context 和进度对象")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := progress.begin(); err != nil {
+		return err
+	}
+	defer progress.update(func(s *ProgressSnapshot) { s.IsRunning = false })
 
 	data, err := os.ReadFile(longPath(manifestPath))
 	if err != nil {
-		progress.ErrorMessage = fmt.Sprintf("读取清单文件失败: %v", err)
-		return err
+		return progress.fail(fmt.Errorf("读取清单 %s：%w", manifestPath, err))
 	}
 
 	var manifest SliceManifest
 	if err := json.Unmarshal(data, &manifest); err != nil {
-		progress.ErrorMessage = fmt.Sprintf("解析清单格式失败: %v", err)
-		return err
+		return progress.fail(fmt.Errorf("解析清单 %s：%w", manifestPath, err))
 	}
 
 	if len(manifest.Tiles) == 0 {
-		progress.ErrorMessage = "清单中没有切块记录"
-		return fmt.Errorf("empty manifest")
+		return progress.fail(fmt.Errorf("清单中没有切块记录：%s", manifestPath))
 	}
 
 	fail := func(format string, args ...any) error {
-		err := fmt.Errorf(format, args...)
-		progress.ErrorMessage = err.Error()
-		return err
+		return progress.fail(fmt.Errorf(format, args...))
 	}
 	type stitchKey struct {
 		source string
@@ -1157,25 +1271,22 @@ func ExecuteStitching(
 		return fail("创建输出目录失败: %w", err)
 	}
 	tileBaseDir := filepath.Dir(manifestPath)
-	progress.TotalFiles = len(keys)
-	progress.ProcessedFiles = 0
+	progress.update(func(s *ProgressSnapshot) { s.TotalFiles = len(keys) })
 
 	for _, key := range keys {
 		select {
 		case <-ctx.Done():
-			progress.ErrorMessage = "拼接任务已被取消"
-			return ctx.Err()
+			return progress.fail(ctx.Err())
 		default:
 		}
 
 		group := groups[key]
-		progress.CurrentFile = fmt.Sprintf("%s (%gx)", key.source, key.scale)
+		progress.update(func(s *ProgressSnapshot) { s.CurrentFile = fmt.Sprintf("%s (%gx)", key.source, key.scale) })
 		canvas := image.NewRGBA(image.Rect(0, 0, group.width, group.height))
 
 		for _, rec := range group.records {
 			if err := ctx.Err(); err != nil {
-				progress.ErrorMessage = "拼接任务已被取消"
-				return err
+				return progress.fail(err)
 			}
 			tilePath := filepath.Join(tileBaseDir, rec.TileFile)
 			f, err := os.Open(longPath(tilePath))
@@ -1199,21 +1310,18 @@ func ExecuteStitching(
 		}
 
 		if err := ctx.Err(); err != nil {
-			progress.ErrorMessage = "拼接任务已被取消"
-			return err
+			return progress.fail(err)
 		}
 		destPath := filepath.Join(outputDir, group.outputName)
 		if err := saveImageFile(destPath, canvas, "png", 100); err != nil {
-			progress.ErrorMessage = fmt.Sprintf("保存拼接图像失败: %v", err)
-			return err
+			return progress.fail(fmt.Errorf("保存拼接图像 %s：%w", destPath, err))
 		}
 
-		atomic.AddInt32(&progress.ProcessedFiles, 1)
+		progress.update(func(s *ProgressSnapshot) { s.ProcessedFiles++ })
 	}
 
 	if err := ctx.Err(); err != nil {
-		progress.ErrorMessage = "拼接任务已被取消"
-		return err
+		return progress.fail(err)
 	}
 	return nil
 }

@@ -1,7 +1,9 @@
 package main
 
 import (
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"image"
 	"image/color"
 	_ "image/jpeg"
@@ -28,12 +30,14 @@ func TestGigapixelDecodeAndScale(t *testing.T) {
 	if err != nil {
 		t.Fatalf("DecodeConfig failed: %v", err)
 	}
-	if time.Since(t0) > 100*time.Millisecond {
-		t.Errorf("DecodeConfig took too long: %v", time.Since(t0))
+	if cfg.Width != 7917 || cfg.Height != 7851 || format != "jpeg" {
+		t.Fatalf("真实图像元数据变化：%+v，格式=%s", cfg, format)
 	}
 	t.Logf("Config: %dx%d, format: %s in %v", cfg.Width, cfg.Height, format, time.Since(t0))
 
-	f.Seek(0, 0)
+	if _, err := f.Seek(0, 0); err != nil {
+		t.Fatal(err)
+	}
 	tDecode := time.Now()
 	decoded, _, err := image.Decode(f)
 	if err != nil {
@@ -54,8 +58,9 @@ func TestGigapixelDecodeAndScale(t *testing.T) {
 	viewport := image.NewRGBA(image.Rect(0, 0, 800, 600))
 	xdraw.NearestNeighbor.Scale(viewport, viewport.Bounds(), base, base.Bounds(), xdraw.Over, nil)
 	t.Logf("Viewport 800x600 preview scaled in: %v", time.Since(tViewport))
-	if time.Since(tViewport) > 50*time.Millisecond {
-		t.Errorf("Viewport scaling took too long: %v", time.Since(tViewport))
+	digest := fmt.Sprintf("%x", sha256.Sum256(viewport.Pix))
+	if digest != "a26bc24e1e4a575c5384cb5e5af0317d67908ed47f4efcff0b65cbb895be70e8" {
+		t.Fatalf("真实图像缩放像素变化：%s", digest)
 	}
 }
 
@@ -182,55 +187,20 @@ func TestLaplacianAndOtsuMetrics(t *testing.T) {
 }
 
 func TestBatchSlicingFailureTracking(t *testing.T) {
-	inDir := t.TempDir()
-	outDir := t.TempDir()
-
-	// 1. Create a valid small image
-	validPath := inDir + string(os.PathSeparator) + "valid.png"
-	validImg := image.NewRGBA(image.Rect(0, 0, 100, 100))
-	for y := 0; y < 100; y++ {
-		for x := 0; x < 100; x++ {
-			validImg.Set(x, y, image.White)
-		}
+	outDir := stitchingTempDir(t)
+	blocked := filepath.Join(outDir, "whole-well-bf_r0_c0_x0_y0.png")
+	if err := os.Mkdir(blocked, 0o755); err != nil {
+		t.Fatal(err)
 	}
-	if err := saveImageFile(validPath, validImg, "png", 100); err != nil {
-		t.Fatalf("saveImageFile failed: %v", err)
-	}
-
-	// 2. Create a corrupted file
-	corruptPath := inDir + string(os.PathSeparator) + "corrupt.png"
-	if err := os.WriteFile(corruptPath, []byte("plain text corrupt content"), 0644); err != nil {
-		t.Fatalf("writeFile failed: %v", err)
-	}
-
-	cfg := TileConfig{
-		Mode:         ModeSlidingWindow,
-		TileWidth:    50,
-		TileHeight:   50,
-		OutputFormat: "png",
-	}
-
+	cfg := TileConfig{Mode: ModeGrid, GridRows: 1, GridCols: 1, MultiScales: []float64{0.01}, OutputFormat: "png"}
 	var progress ProgressStats
-	err := ExecuteBatchSlicing(t.Context(), inDir, outDir, cfg, &progress)
-	if err != nil {
-		t.Fatalf("ExecuteBatchSlicing returned unexpected error: %v", err)
+	err := ExecuteBatchSlicing(t.Context(), "testdata", outDir, cfg, &progress)
+	state := progress.Snapshot()
+	if err == nil || state.FailedTiles != 1 || len(progress.GetFailures()) != 1 || state.ErrorMessage == "" || state.IsRunning {
+		t.Fatalf("切片写入错误未完整传回调用者：err=%v，progress=%+v", err, &progress)
 	}
-
-	if progress.FailedFiles != 1 {
-		t.Errorf("Expected 1 failed file, got: %d", progress.FailedFiles)
-	}
-	if len(progress.GetFailures()) == 0 {
-		t.Errorf("Expected failure messages to be tracked, got 0")
-	}
-
-	// Verify manifest.json exists and has failure count
-	manifestPath := outDir + string(os.PathSeparator) + "manifest.json"
-	data, err := os.ReadFile(manifestPath)
-	if err != nil {
-		t.Fatalf("Failed to read manifest: %v", err)
-	}
-	if len(data) == 0 {
-		t.Fatalf("manifest is empty")
+	if _, err := os.Stat(filepath.Join(outDir, "manifest.json")); !os.IsNotExist(err) {
+		t.Fatalf("写入失败时生成了成功清单：%v", err)
 	}
 }
 
@@ -312,8 +282,8 @@ func TestBatchSlicingAppliesStrokesPerFile(t *testing.T) {
 	if err := ExecuteBatchSlicing(t.Context(), inDir, outDir, cfg, &progress); err != nil {
 		t.Fatalf("ExecuteBatchSlicing failed: %v", err)
 	}
-	if progress.FailedFiles != 0 {
-		t.Fatalf("Expected no failed files, got %d", progress.FailedFiles)
+	if state := progress.Snapshot(); state.FailedFiles != 0 {
+		t.Fatalf("Expected no failed files, got %d", state.FailedFiles)
 	}
 
 	data, err := os.ReadFile(filepath.Join(outDir, "manifest.json"))

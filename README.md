@@ -125,7 +125,6 @@
 - **Go**: 1.22 或更高版本
 - **Windows OS**: 64-bit
 - **MyGo CLI** (可选但推荐): `go install github.com/egoist/mygo@latest`
-- **rsrc** (用于嵌入 Windows 图标): `go install github.com/akavel/rsrc@latest`
 
 ### 构建步骤
 1. 克隆代码仓库：
@@ -146,7 +145,7 @@
 
 ### 发布更新
 
-使用 Go、MyGo CLI、rsrc 与 Python，确保 `mygo` 命令位于 `PATH`，并安装统一发布器的依赖：
+使用 Go、MyGo CLI 与 Python，确保 `mygo` 命令位于 `PATH`，并安装统一发布器的依赖：
 
 ```powershell
 python -m pip install -r 'C:\workspace\fanweiya相关\requirements-mygo-r2.txt'
