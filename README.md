@@ -1,196 +1,81 @@
-# ImageTileCutter (大图智能切片与交互裁剪工具)
-
 <div align="center">
 
-![ImageTileCutter Icon](icon.png)
+<img src="resources/icon.png" width="96" height="96" alt="ImageTileCutter">
 
-**大图切片与交互裁剪桌面端工具**  
-*专为计算机视觉、深度学习数据集处理、显微/遥感高分辨图像与巨幅图片切块制作而生*
+# ImageTileCutter
 
-[![Go Version](https://img.shields.io/badge/Go-1.22+-00ADD8?style=flat&logo=go)](https://go.dev/)
-[![Framework](https://img.shields.io/badge/Framework-MyGo%20v0.9.0-6366F1)](https://github.com/egoist/mygo)
-[![Platform](https://img.shields.io/badge/Platform-Windows%20x64-blue)](https://github.com/fanweiya/image-tile-cutter/releases)
-[![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
+**Turn large images into tiles and stitch them back together.**<br>
+Choose a region, preview which tiles will be kept and export at multiple scales.
+
+[![Release](https://img.shields.io/github/v/release/fanweiya/image-tile-cutter?color=2563eb)](https://github.com/fanweiya/image-tile-cutter/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/fanweiya/image-tile-cutter/total)](https://github.com/fanweiya/image-tile-cutter/releases)
+[![Stars](https://img.shields.io/github/stars/fanweiya/image-tile-cutter?style=flat)](https://github.com/fanweiya/image-tile-cutter/stargazers)
+[![CI](https://img.shields.io/github/actions/workflow/status/fanweiya/image-tile-cutter/ci.yml?branch=master&label=CI)](https://github.com/fanweiya/image-tile-cutter/actions/workflows/ci.yml)
+<br>
+[![Windows x64](https://img.shields.io/badge/Windows-x64-0078D4)](https://github.com/fanweiya/image-tile-cutter/releases/latest)
+[![Go](https://img.shields.io/github/go-mod/go-version/fanweiya/image-tile-cutter?logo=go&logoColor=white)](go.mod)
+[![License](https://img.shields.io/badge/license-MIT-15803d)](LICENSE)
+
+**English** · [简体中文](README.zh-CN.md) &nbsp; | &nbsp; [Download for Windows](https://github.com/fanweiya/image-tile-cutter/releases/latest/download/ImageTileCutter.exe) · [Sample image](testdata/whole-well-bf.jpg) · [Changelog](CHANGELOG.md)
 
 </div>
 
----
+## Make your first set of tiles
 
-## 📖 项目简介
+1. Run **ImageTileCutter.exe** on Windows x64. Save the [brightfield sample](testdata/whole-well-bf.jpg) in an empty folder and drag that folder into the window. Choose a separate output folder.
+2. Open **批量智能切图** (batch tiling). Select **滑动窗口切分** (sliding window), set both dimensions to **512 px** and both overlaps to **64 px**. Each step now moves 448 pixels.
+3. Preview the grid. Keep **100%** scale, select **PNG** and run the job. Open **切片画廊抽检** (gallery) to review the tiles.
+4. Keep `manifest.json` with the tiles. Open **反向还原拼接** (stitching) and select the output folder to reconstruct the field.
 
-在计算机视觉检测、生物显微图像分析、航天遥感地图处理以及网页瓦片切分场景中，经常面临数千甚至数万像素级的超大图像，直接送入卷积网络或大模型容易引发显存溢出（OOM），或由于大幅缩放导致关键微小目标特征丢失。
+The app reads PNG, JPEG, TIFF, BMP and WebP files. It writes PNG or JPEG tiles. Use PNG to preserve transparency in irregular crops.
 
-**ImageTileCutter** 是一款基于 Go 与高性能 MyGo 现代化轻量 GUI 框架构建的专业大图切块与交互裁剪工具。提供纯客户端图形界面、实时交互式选区框选、并发切片流水线、智能背景/低信息过滤以及基于元数据清单的反向无损拼接全生命周期能力。
+## Choose the crop
 
----
+| Task | Setting |
+| --- | --- |
+| Create fixed-size training images | Choose a sliding window. Set horizontal and vertical overlap independently, in pixels or percentages. |
+| Divide a field evenly | Select **等分网格切分** and enter the number of rows and columns. |
+| Isolate a region of interest | Open **交互框选裁剪**. Drag a rectangle or mark at least three polygon vertices. Pixels outside the polygon become transparent in PNG output. |
+| Compare magnifications | Select any combination of 100%, 50% and 25%. Multiple scales use separate folders such as `scale_1.00x` and `scale_0.50x`. |
 
-## ✨ 核心特性
+When the last window extends beyond the image, choose how to handle the remainder.
 
-### 1. 批量智能切片 (Batch Slicing)
-- **滑动窗口切分 (Sliding Window)**:
-  - 自由设定切片目标宽度与高度（如 512×512、1024×1024）。
-  - **支持像素 (px) 与百分比 (%) 双重步长单位**：步长重叠既可按固定像素设定，也可按切片尺寸百分比（如 10%、20%、50%）换算，大幅提升设置灵活性。
-  - **数值步进微调控制**：提供切片长宽与重叠步长的 `[－]` 与 `[＋]` 步进调节，步长粒度可自由设定（1 / 8 / 16 / 32 / 64 / 128 px），兼顾精确微调与快速增减。
-  - 支持配置横向与纵向重叠步长（Overlap X / Y），有效解决目标物体落在切分缝隙处导致无法检测的问题。
-- **等分网格切分 (Grid Split)**:
-  - 自定义分割行数与列数（如 4×4、8×8），快速将大图均分为矩阵切片。
-- **4 种专业边缘处理策略**:
-  - `回溯对齐 (保持尺寸)`：边缘余量不足切片大小时，切框自动向原图内回溯对齐，确保所有输出切片尺寸严格一致且无黑边填充。
-  - `填充补全 (固定尺寸)`：边缘余量不足时，以纯色背景进行边缘填充，输出绝对固定分辨率。
-  - `丢弃边缘 (忽略余量)`：放弃未满足完整切片宽高的边缘碎块。
-  - `保留实际 (不规则尺寸)`：直接裁切剩余像素区域，切片实际尺寸与余量相同。
+| Edge policy | Result |
+| --- | --- |
+| Shift inward | Move the last window back inside the image. Its overlap may increase. |
+| Pad | Fill the uncovered area to keep the requested dimensions. |
+| Drop | Skip incomplete edge tiles. |
+| Keep actual size | Export the remaining pixels as a smaller tile. |
 
-### 2. 智能内容质量过滤与直观红叉标示 (Smart Filtering & Visual Red X)
-- **智能过滤纯单色/背景切片**：
-  - 自动统计切片中背景与单色比例，当超过设定阈值（如 95%）时自动过滤舍弃，避免数据集产生大量纯黑、纯白无效负样本。
-- **智能过滤低方差平坦切片**：
-  - 快速计算切片灰度像素方差，自动剔除无纹理特征的模糊平坦切片。
-- **预览直观红框与红色大叉 (X) 标示**：
-  - 开启网格预览时，被算法判定为过滤废弃的切片以**半透明红色填充、红色边框与红色对角交叉线 X** 醒目标注；保留的有效切片保持清晰的青色边框，切片质量一目了然。
+## Check the selection before export
 
-### 3. 多尺度与多分辨率金字塔切片 (Hierarchical Multi-Scale Tiling)
-- **金字塔分级并发切分**：
-  - 勾选支持 `100% (原始超微细节)`、`50% (中景半分辨率)` 与 `25% (宏观全景)` 等多尺度输出。
-  - 在输出文件夹下自动按 `scale_1.0x/`、`scale_0.5x/`、`scale_0.25x/` 构建清晰的分级目录树，利于多尺度目标检测与遥感/病理全域模型训练。
-  - 元数据清单记录各个切片的 `scale` 尺度属性。
+Use the overview map to navigate a zoomed image. Hover over a tile to see its row, column, pixel bounds, brightness, quality scores and exclusion reason. A red cross marks a rejected tile. You can exclude or restore tiles manually.
 
-### 4. 任意多边形 / 自由套索 ROI 裁剪 (Polygon & Freehand Lasso ROI)
-- **突破矩形选区限制**：针对培养皿圆形细胞组织、遥感不规则地块或数字病理活检边缘，提供任意多边形与套索圈定功能。
-- **顶点交互采集与自动闭合**：直接在大图预览视口内点击标定顶点（>=3 点自动闭合），系统仅对覆盖或交叠多边形内部的目标切片进行精确裁切。
+- **Background fraction** detects nearly uniform tiles. **Grayscale variance** measures texture.
+- **Laplacian variance** helps locate blurred regions. **Otsu foreground fraction** estimates how much of each tile contains foreground.
+- Switch the heatmap between variance, focus and foreground fraction to check a threshold across the whole field. Inspect a few edges and faint regions before applying the settings to a batch.
 
-### 5. 高级质量度量与清晰度检测 (Advanced Quality Metrics & Heatmap)
-- **智能单色/空白背景过滤**：自动统计背景占比，过滤纯黑/纯白无效切片。
-- **低方差平坦纹理过滤**：计算灰度像素方差，自动剔除无纹理特征的平坦切片。
-- **拉普拉斯聚焦模糊过滤 (Laplacian Blur Detection)**：
-  - 针对显微扫描边缘虚焦模糊现象，通过 3×3 拉普拉斯卷积核方差精准识别聚焦清晰度，自动滤除离焦模糊废片。
-- **大津阈值生物组织前景比 (Otsu Foreground Ratio)**：
-  - 运用全局双峰大津算法将切片像素自动二值化，智能计算有效样本组织占比，剔除空白载玻片切块。
-- **指标质量热力图覆盖 (Tile Metric Heatmap Overlay)**：
-  - 支持在大图网格上开启热力图层，以蓝（低值）、青、绿、黄、红（高值）动态色谱渲染各切片的方差、清晰度或组织比分布。
-- **直观红框与红色大叉 (X) 判定标示**：
-  - 被任何质量规则过滤或手动排除的切片，在预览图中均以半透明红底、红色边框与对角红叉 X 醒目标注。
+The preview uses a reduced image for navigation. Batch processing decodes one source image at a time and writes its tiles concurrently.
 
-### 6. 视图交互与检查复核体验 (Inspection & User Experience)
-- **鼠标悬停浮窗即时诊断 (Tile Hover Tooltip)**：
-  - 鼠标移动至网格上方时，实时悬浮诊断该切片的行列号、绝对像素范围、均值亮度、方差、拉普拉斯清晰度、组织占比及剔除原因。
-- **鹰眼鸟瞰小地图导航器 (Mini-map Navigator)**：
-  - 在预览视口右下角提供整图缩略图与当前视野黄色视口框，在 100% 原始分辨率超微漫游时实时感知全局方位。
-- **切片结果画廊抽检 (Tile Gallery Previewer)**：
-  - 内置独立抽检画廊标签页，切图完毕后直接在软件内瀑布流复核全部产出切片，支持放大查验与一键删除废片。
-- **深度超大图浏览与连续缩放**：
-  - 支持 `自适应窗口`、`5%` 至 `200%` 连续缩放，搭配双向平滑滚动与键盘导航。
+## Reconstruct from the manifest
 
-### 7. 离散切片按倍率拼接 (Reconstruction / Stitching)
-- 切图生成 `manifest.json`，记录源图尺寸、缩放倍率及切片在对应倍率图像中的坐标 `[x, y, w, h]`。
-- 同一源图的不同倍率分别拼接，画布尺寸与切图倍率一致。100% 输出 `stitched_原文件名.png`，50% 输出 `stitched_原文件名_scale0.5x.png`，25% 输出 `stitched_原文件名_scale0.25x.png`。文件名中的原文件名使用去除扩展名后的名称。
-- 旧清单未记录倍率时按 100% 处理。ROI、质量过滤、人工排除和丢弃边缘留下的区域保持透明。
-- 清单记录的切片缺失、无法解码、尺寸不足或坐标无效时立即报告具体文件，当前拼接图像不会输出。
+Each entry in `manifest.json` records `source_file`, `tile_file`, `row`, `col`, `scale`, the rectangle (`x`, `y`, `width`, `height`) and the original dimensions. Coordinates refer to the image at the recorded scale. Entries without a scale use 100%.
 
-### 6. 超大图 (Gigapixel / 亿级像素) 深度优化
-- **毫秒级头部元数据解析**：采用 `image.DecodeConfig`，在不到 1 毫秒内瞬间获取超大图像尺寸，界面立即响应。
-- **后台异步解码流水线**：大图解码在独立后台 Goroutine 执行，搭配原子序列号自动过滤过期请求，主界面 60 FPS 永不卡顿。
-- **金字塔预览缓存代理**：自动构建 2048 像素代理缓存，高效就地重采样，支持在数万像素级巨幅图像上流畅实时拖拽框选。
-- **默认自适应窗口**：载入任何分辨率大图均自动计算最佳贴合比例，免去手动调整烦恼。
-- **内存封顶与多核切片并发**：批量切图阶段单图顺序解码进内存，切片多核并发写盘，彻底根治多路大图并发引发的内存爆炸崩溃。
+For `slide.tif`, the 100% and 50% outputs are `stitched_slide.png` and `stitched_slide_scale0.5x.png`. Areas left out by the crop, filters or edge policy remain transparent. A missing, unreadable, undersized or misplaced tile stops reconstruction of that image and identifies the offending file.
 
-### 7. 在线更新 (Auto Updates)
-- 更新检查与文件下载使用官方 Cloudflare R2 地址。
-- 更新文件使用 Ed25519 签名校验。
-- 系统托盘菜单常驻，支持随时点击「检查更新...」。
+## Build and update
 
----
-
-## 🖥 界面概览
-
-| 功能区域 | 说明 |
-| :--- | :--- |
-| **顶部目录工具栏** | 一键选择原图目录与输出目录，支持直接拖拽图片文件夹到主窗口，带「打开输出文件夹」直达按钮。 |
-| **功能选项卡** | `【 批量智能切图 】`、`【 交互框选裁剪 】`、`【 反向还原拼接 】`、`【 切片画廊抽检 】` 自由切换，带多图上一张/下一张翻页控制。 |
-| **左侧交互视口** | 支持 `自适应窗口`、`100%`、`50%`、`25%` 视图缩放；实时切换网格分割线、质量热力图覆盖、鹰眼鸟瞰小地图；支持鼠标悬停即时诊断、切片排除/恢复及多边形标定。 |
-| **右侧配置控制面板** | 包含切图模式、切片长宽微调（步长调节）、多尺度金字塔输出、边缘处理策略、拉普拉斯虚焦过滤、大津组织比过滤、输出格式等全部参数调节。 |
-| **底部执行与进度条** | 预估切图数量计算、实时多线程切图进度显示、任务主动终止控制。 |
-
----
-
-## 🚀 下载与安装
-
-### 预编译版本下载
-前往 [GitHub Releases](https://github.com/fanweiya/image-tile-cutter/releases) 页面下载最新构建的 Windows x64 独立可执行程序包 `ImageTileCutter.exe`。绿色单文件，解压即用，无需配置任何外部运行环境。
-
----
-
-## 🛠 本地源码构建
-
-### 环境要求
-- **Go**: 1.22 或更高版本
-- **Windows OS**: 64-bit
-- **MyGo CLI** (可选但推荐): `go install github.com/egoist/mygo@latest`
-
-### 构建步骤
-1. 克隆代码仓库：
-   ```bash
-   git clone https://github.com/fanweiya/image-tile-cutter.git
-   cd image-tile-cutter
-   ```
-
-2. 安装依赖：
-   ```bash
-   go mod download
-   ```
-
-3. 编译打包：
-   ```powershell
-   .\build.ps1
-   ```
-
-### 发布更新
-
-使用 Go、MyGo CLI 与 Python，确保 `mygo` 命令位于 `PATH`，并安装统一发布器的依赖：
+Use Windows x64 and the Go version in [go.mod](go.mod). Keep the [test image](testdata/) in place.
 
 ```powershell
-python -m pip install -r 'C:\workspace\fanweiya相关\requirements-mygo-r2.txt'
+go test -count=1 ./...
+go build -trimpath -ldflags "-s -w -H windowsgui" -o ImageTileCutter.exe .
 ```
 
-发布环境需要配置 `MYGO_UPDATER_PRIVATE_KEY`、`AWS_ACCESS_KEY_ID` 和 `AWS_SECRET_ACCESS_KEY`。执行正式发布入口：
+[main.go](main.go) handles the MyGo interface. [cutter.go](cutter.go) implements tiling, filtering and reconstruction. Maintainers use [build.ps1](build.ps1) with the MyGo CLI and a signing key. The `-Upload` option requires the release environment.
 
-```powershell
-.\build.ps1 -Upload
-```
+Use **检查更新** in the tray menu to check for updates. The app verifies the Ed25519 signature of the full update package. Manual downloads are available on [Releases](https://github.com/fanweiya/image-tile-cutter/releases).
 
-脚本构建一次程序，调用统一发布器上传并验证当前更新文件，更新清单发布成功后自动清理该项目的 R2 历史文件，仅保留最新版。差分更新基于上一个版本的完整包生成。GitHub Release 同时上传本次构建的 EXE、更新包、差分包、更新清单和 `build\windows-amd64\SHA256SUMS`。
+## License
 
----
-
-## 📄 元数据清单 (manifest.json) 结构
-
-切图完成后会在输出目录自动生成一份标准化 `manifest.json` 文件：
-
-```json
-{
-  "created_at": "2026-11-19T11:30:00+08:00",
-  "source_dir": "C:\\images\\raw",
-  "output_dir": "C:\\images\\tiles_output",
-  "total_tiles": 320,
-  "total_images": 20,
-  "tiles": [
-    {
-      "source_file": "slide_001.tif",
-      "tile_file": "slide_001_r0_c0_x0_y0_w512_h512.png",
-      "row": 0,
-      "col": 0,
-      "x": 0,
-      "y": 0,
-      "width": 512,
-      "height": 512,
-      "orig_width": 4096,
-      "orig_height": 4096
-    }
-  ]
-}
-```
-
----
-
-## 📜 开源协议
-
-本项目基于 [MIT License](LICENSE) 开源发布。
+[MIT](LICENSE)
