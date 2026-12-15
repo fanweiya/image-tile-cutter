@@ -65,7 +65,7 @@
 
 ## 构建与更新
 
-在 Windows x64 上安装 [go.mod](go.mod) 指定的 Go 版本，并保留仓库中的[测试图像](testdata/)。
+在 Windows x64 上安装 [go.mod](go.mod) 指定的 Go 版本，并保留仓库中的[测试图像](testdata/README.zh-CN.md)。
 
 ```powershell
 go test -count=1 ./...

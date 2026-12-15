@@ -23,9 +23,9 @@ Choose a region, preview which tiles will be kept and export at multiple scales.
 ## Make your first set of tiles
 
 1. Run **ImageTileCutter.exe** on Windows x64. Save the [brightfield sample](testdata/whole-well-bf.jpg) in an empty folder and drag that folder into the window. Choose a separate output folder.
-2. Open **批量智能切图** (batch tiling). Select **滑动窗口切分** (sliding window), set both dimensions to **512 px** and both overlaps to **64 px**. Each step now moves 448 pixels.
-3. Preview the grid. Keep **100%** scale, select **PNG** and run the job. Open **切片画廊抽检** (gallery) to review the tiles.
-4. Keep `manifest.json` with the tiles. Open **反向还原拼接** (stitching) and select the output folder to reconstruct the field.
+2. Open the batch tiling tool and choose a sliding window. Set the tile width and height to **512 px** and the overlap on each axis to **64 px**. The window advances 448 pixels per step.
+3. Preview the grid. Keep the scale at **100%**, select **PNG** and run the job. Review the results in the tile gallery.
+4. Keep `manifest.json` with the tiles. Open the stitching tool and select the output folder to reconstruct the field.
 
 The app reads PNG, JPEG, TIFF, BMP and WebP files. It writes PNG or JPEG tiles. Use PNG to preserve transparency in irregular crops.
 
@@ -34,8 +34,8 @@ The app reads PNG, JPEG, TIFF, BMP and WebP files. It writes PNG or JPEG tiles. 
 | Task | Setting |
 | --- | --- |
 | Create fixed-size training images | Choose a sliding window. Set horizontal and vertical overlap independently, in pixels or percentages. |
-| Divide a field evenly | Select **等分网格切分** and enter the number of rows and columns. |
-| Isolate a region of interest | Open **交互框选裁剪**. Drag a rectangle or mark at least three polygon vertices. Pixels outside the polygon become transparent in PNG output. |
+| Divide a field evenly | Choose a uniform grid and enter the number of rows and columns. |
+| Isolate a region of interest | Open the interactive crop tool. Drag a rectangle or mark at least three polygon vertices. Pixels outside the polygon become transparent in PNG output. |
 | Compare magnifications | Select any combination of 100%, 50% and 25%. Multiple scales use separate folders such as `scale_1.00x` and `scale_0.50x`. |
 
 When the last window extends beyond the image, choose how to handle the remainder.
@@ -74,7 +74,7 @@ go build -trimpath -ldflags "-s -w -H windowsgui" -o ImageTileCutter.exe .
 
 [main.go](main.go) handles the MyGo interface. [cutter.go](cutter.go) implements tiling, filtering and reconstruction. Maintainers use [build.ps1](build.ps1) with the MyGo CLI and a signing key. The `-Upload` option requires the release environment.
 
-Use **检查更新** in the tray menu to check for updates. The app verifies the Ed25519 signature of the full update package. Manual downloads are available on [Releases](https://github.com/fanweiya/image-tile-cutter/releases).
+Check for updates from the tray menu. The app verifies the Ed25519 signature of the full update package. Manual downloads are available on [Releases](https://github.com/fanweiya/image-tile-cutter/releases).
 
 ## License
 

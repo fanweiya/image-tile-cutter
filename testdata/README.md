@@ -1,5 +1,7 @@
-# 测试样本
+# Test image
 
-whole-well-bf.jpg 保留 EB 球测试集 A1_01_BF_merge_src.jpg 的原始字节，供大图读取、元数据解析、预览缩放与视口渲染测试使用。
+**English** · [简体中文](README.zh-CN.md)
 
-测试直接读取相对路径；缺少样本会导致测试失败。
+[`whole-well-bf.jpg`](whole-well-bf.jpg) is a byte-for-byte copy of `A1_01_BF_merge_src.jpg` from the embryoid body test set. The tests use it to check large-image loading, metadata parsing, preview scaling and viewport rendering.
+
+Keep the image at this relative path. The tests require it.
