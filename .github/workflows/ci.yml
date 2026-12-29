@@ -10,30 +10,39 @@ on:
 permissions:
   contents: read
 
-env:
-  CGO_ENABLED: "0"
-  GOCACHE: ${{ github.workspace }}\.verification\go-cache
-  GOTMPDIR: ${{ github.workspace }}\.verification\tmp
-  TEMP: ${{ github.workspace }}\.verification\tmp
-  TMP: ${{ github.workspace }}\.verification\tmp
-  TMPDIR: ${{ github.workspace }}\.verification\tmp
-
 jobs:
   windows:
     name: Windows tests and build
     runs-on: windows-latest
     timeout-minutes: 20
-    steps:
+    env:
+      CGO_ENABLED: "0"
+    continue-on-error: ${{ github.repository == 'fanweiya/image-tile-cutter' && github.ref == 'refs/heads/master' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
+    steps: &windows-steps
+      - name: Recheck the hosted refusal before checkout
+        if: runner.environment == 'self-hosted'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: C:\ci-tools\verify-billing.ps1
+
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Prepare build directories
         shell: pwsh
-        run: New-Item -ItemType Directory -Path .verification/tmp, .verification/go-cache, .verification/ci -Force | Out-Null
+        run: |
+          New-Item -ItemType Directory -Path .verification/tmp, .verification/go-cache, .verification/ci -Force | Out-Null
+          "GOCACHE=$env:GITHUB_WORKSPACE\.verification\go-cache" >> $env:GITHUB_ENV
+          foreach ($key in 'TEMP','TMP','TMPDIR','GOTMPDIR') {
+            "$key=$env:GITHUB_WORKSPACE\.verification\tmp" >> $env:GITHUB_ENV
+          }
 
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
-          cache: true
+          cache: ${{ runner.environment == 'github-hosted' }}
 
       - name: Verify modules
         run: go mod verify
@@ -72,3 +81,80 @@ jobs:
           include-hidden-files: true
           if-no-files-found: error
           retention-days: 7
+
+  verify:
+    name: Verify hosted Windows result
+    needs: windows
+    if: >-
+      !cancelled() && github.repository == 'fanweiya/image-tile-cutter' && github.ref == 'refs/heads/master' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      actions: read
+      checks: read
+    outputs:
+      fallback: ${{ steps.billing.outputs.fallback }}
+    steps:
+      - name: Check this attempt without checking out code
+        id: billing
+        shell: python
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          import json
+          import os
+          import subprocess
+          import time
+
+          env = os.environ
+          base = "repos/" + env["GITHUB_REPOSITORY"]
+          run = env["GITHUB_RUN_ID"]
+          attempt = env["GITHUB_RUN_ATTEMPT"]
+          reason = ("The job was not started because recent account payments have failed or your spending "
+                    "limit needs to be increased. Please check the 'Billing & plans' section in your settings")
+
+          def api(path):
+              return json.loads(subprocess.check_output(["gh", "api", base + path]))
+
+          def check():
+              for i in range(4):
+                  if i:
+                      time.sleep(3)
+                  data = api(f"/actions/runs/{run}/attempts/{attempt}/jobs?per_page=100")
+                  jobs = [j for j in data["jobs"] if j["labels"] == ["windows-latest"]]
+                  if data["total_count"] != len(data["jobs"]) or len(jobs) != 1:
+                      continue
+                  job, = jobs
+                  if (str(job["run_id"]) != run or str(job["run_attempt"]) != attempt or
+                          job["head_sha"] != env["GITHUB_SHA"] or job["status"] != "completed"):
+                      continue
+                  if job["conclusion"] == "success":
+                      print("GitHub Windows build passed.")
+                      return
+                  if (job["conclusion"] != "failure" or job["runner_id"] != 0 or
+                          job["runner_name"] or job["steps"] != []):
+                      raise SystemExit("GitHub Windows job started or was cancelled. See its log.")
+                  notes = api(f"/check-runs/{job['id']}/annotations?per_page=100")
+                  if (len(notes) == 1 and notes[0]["annotation_level"] == "failure" and
+                          notes[0]["message"].strip() == reason):
+                      with open(env["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+                          print("fallback=yes", file=out)
+                      print("Confirmed billing refusal before runner assignment.")
+                      return
+              raise SystemExit("Could not confirm a pre-start billing refusal. Local build blocked.")
+
+          check()
+
+  ci240:
+    name: Windows validation on 240
+    needs: verify
+    if: needs.verify.outputs.fallback == 'yes' && github.repository == 'fanweiya/image-tile-cutter' && github.ref == 'refs/heads/master' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ci240-winpub-tile
+    timeout-minutes: 35
+    permissions:
+      actions: read
+      checks: read
+      contents: read
+    env:
+      CGO_ENABLED: "0"
+    steps: *windows-steps
