@@ -759,10 +759,8 @@ func (app *CutterApp) parseConfig() (TileConfig, error) {
 		edge = EdgeShiftBack
 	}
 
-	var roi image.Rectangle
-	if app.roiActive {
-		roi = image.Rect(app.roiMinX, app.roiMinY, app.roiMaxX, app.roiMaxY)
-	}
+	roi, poly, selErr := app.resolveSelection()
+	usePoly := poly != nil
 
 	outFmt := strings.ToLower(app.outputFormatStr)
 	if outFmt != "jpg" && outFmt != "jpeg" {
@@ -783,9 +781,7 @@ func (app *CutterApp) parseConfig() (TileConfig, error) {
 		multiScales = []float64{1.0}
 	}
 
-	usePoly := app.roiShapeMode == "任意多边形/套索" && !app.polygonPoints.Empty()
-
-	return TileConfig{
+	cfg := TileConfig{
 		Mode:                mode,
 		TileWidth:           tw,
 		TileHeight:          th,
@@ -805,12 +801,37 @@ func (app *CutterApp) parseConfig() (TileConfig, error) {
 		ROI:                 roi,
 		OnlyInROI:           app.onlyInROI,
 		UsePolygonROI:       usePoly,
-		PolygonROI:          app.polygonPoints,
+		PolygonROI:          poly,
 		StrokesByFile:       app.selectionStrokes,
 		OutputFormat:        outFmt,
 		JpegQuality:         int(app.jpegQuality),
 		MultiScales:         multiScales,
-	}, nil
+	}
+	// 选区参与本次任务时（手动选区页或仅选区内切分），未完成的当前形态直接报错，
+	// 不回退到已隐藏的旧矩形；预览忽略错误仍可绘制，预估与开始会拦下。
+	if selErr != nil && (app.activeTab == TabManualROI || app.onlyInROI) {
+		return cfg, selErr
+	}
+	if ox < 0 || oy < 0 || ox >= tw || oy >= th {
+		return cfg, fmt.Errorf("重叠必须小于切片尺寸：横向 %d/%d px，纵向 %d/%d px", ox, tw, oy, th)
+	}
+	return cfg, nil
+}
+
+// resolveSelection 只提交屏幕上当前选中的形态：套索未满 3 点视为未完成，
+// 不使用已隐藏的旧矩形；两种草稿都保留，切回矩形可继续编辑。
+func (app *CutterApp) resolveSelection() (image.Rectangle, Polygon, error) {
+	if app.roiShapeMode == "任意多边形/套索" {
+		if app.polygonPoints.Empty() {
+			return image.Rectangle{}, nil, fmt.Errorf("套索选区未完成：至少需要 3 个顶点（当前 %d 个）", len(app.polygonPoints))
+		}
+		poly := append(Polygon(nil), app.polygonPoints...)
+		return polygonBounds(poly), poly, nil
+	}
+	if !app.roiActive {
+		return image.Rectangle{}, nil, fmt.Errorf("请先在视图中拖拽框选裁切选区")
+	}
+	return image.Rect(app.roiMinX, app.roiMinY, app.roiMaxX, app.roiMaxY), nil, nil
 }
 
 type CutterConfigData struct {
@@ -899,8 +920,37 @@ func (app *CutterApp) saveConfig() {
 	}
 	bytes, err := json.MarshalIndent(data, "", "  ")
 	if err == nil {
-		_ = os.WriteFile(getAppConfigPath(), bytes, 0644)
+		_ = writeFileAtomic(getAppConfigPath(), bytes)
 	}
+}
+
+// writeFileAtomic 同目录写唯一临时件、同步后改名替换，截断或中断不损坏正式件。
+func writeFileAtomic(path string, data []byte) error {
+	if !json.Valid(data) {
+		return fmt.Errorf("拒绝写入无效 JSON: %s", path)
+	}
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, ".config-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	defer os.Remove(tmpPath)
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmpPath, path)
 }
 
 // normalizeSliderValues 在配置参与图片载入与预览前，按界面滑块范围统一夹取。
@@ -919,6 +969,8 @@ func (app *CutterApp) loadConfig() {
 	}
 	var data CutterConfigData
 	if err := json.Unmarshal(bytes, &data); err != nil {
+		// 损坏配置保留证据并移开，避免退出时被当前值静默覆盖。
+		_ = os.Rename(getAppConfigPath(), getAppConfigPath()+".corrupt")
 		return
 	}
 	if data.SliceModeStr != "" {
@@ -1922,7 +1974,7 @@ func (app *CutterApp) estimateTiles() {
 		}
 		scaleCfg := scaledTileConfig(cfg, sc)
 		strokes := ScaleStrokes(currentStrokes, sc)
-		isFullScale := sc >= 0.999 && sc <= 1.001
+		isFullScale := fullScale(sc)
 		for _, crop := range calculateCrops(workW, workH, scaleCfg) {
 			if !StrokeDecision(strokes, crop.Bounds) {
 				continue
@@ -1967,10 +2019,8 @@ func (app *CutterApp) startBatchSlicing() {
 		return
 	}
 	if app.activeTab == TabManualROI {
-		hasRectROI := app.roiActive
-		hasPolyROI := app.roiShapeMode == "任意多边形/套索" && !app.polygonPoints.Empty()
-		if !hasRectROI && !hasPolyROI {
-			app.statusMessage = "请先在左侧图像上框选或标定裁切选区，再执行批量切图"
+		if _, _, err := app.resolveSelection(); err != nil {
+			app.statusMessage = err.Error() + "，再执行批量切图"
 			return
 		}
 	}
@@ -2077,18 +2127,10 @@ func (app *CutterApp) cropCurrentROI() {
 		return
 	}
 
-	var roi image.Rectangle
-	var poly Polygon
-	if app.roiShapeMode == "任意多边形/套索" && !app.polygonPoints.Empty() {
-		// 多边形选区：裁切范围取外接矩形，多边形外像素由 maskPolygonTile 置透明
-		poly = app.polygonPoints
-		roi = polygonBounds(poly)
-	} else {
-		if !app.roiActive {
-			app.statusMessage = "请先在视图中拖拽框选裁切选区"
-			return
-		}
-		roi = image.Rect(app.roiMinX, app.roiMinY, app.roiMaxX, app.roiMaxY)
+	roi, poly, err := app.resolveSelection()
+	if err != nil {
+		app.statusMessage = err.Error()
+		return
 	}
 	if app.outputDir == "" {
 		app.outputDir = filepath.Join(filepath.Dir(app.imageFiles[app.currentFileIdx]), "roi_crops")
@@ -3028,18 +3070,26 @@ func (app *CutterApp) renderBatchConfigView(c *ui.Context, t nui.Theme) {
 			app.numberField(c, t, "tile-width", "切片宽度", &app.tileWidthStr, -stepDelta, stepDelta, 32, 16384)
 			app.numberField(c, t, "tile-height", "切片高度", &app.tileHeightStr, -stepDelta, stepDelta, 32, 16384)
 
-			nui.FormField(c.Key("overlap-unit-field"), t, nui.FormFieldOptions{Label: "步长单位"}, func(inner nui.Theme) {
+			nui.FormField(c.Key("overlap-unit-field"), t, nui.FormFieldOptions{Label: "重叠单位"}, func(inner nui.Theme) {
 				nui.Select(c.Key("overlap-unit"), inner, &app.overlapUnitStr, app.selectState("overlapUnit"), nui.SelectOptions{
 					OnChange: func() {
+						// 切换单位时换算数值，保持实际重叠量不变，不重新解释旧数字。
+						tw, _ := strconv.Atoi(app.tileWidthStr)
+						th, _ := strconv.Atoi(app.tileHeightStr)
+						if tw <= 0 {
+							tw = 512
+						}
+						if th <= 0 {
+							th = 512
+						}
+						ox, _ := strconv.Atoi(app.overlapXStr)
+						oy, _ := strconv.Atoi(app.overlapYStr)
 						if app.overlapUnitStr == "百分比 (%)" {
-							ox, _ := strconv.Atoi(app.overlapXStr)
-							if ox > 90 {
-								app.overlapXStr = "20"
-							}
-							oy, _ := strconv.Atoi(app.overlapYStr)
-							if oy > 90 {
-								app.overlapYStr = "20"
-							}
+							app.overlapXStr = strconv.Itoa(min(95, max(0, int(math.Round(float64(ox)*100/float64(tw))))))
+							app.overlapYStr = strconv.Itoa(min(95, max(0, int(math.Round(float64(oy)*100/float64(th))))))
+						} else {
+							app.overlapXStr = strconv.Itoa(int(math.Round(float64(tw) * float64(ox) / 100)))
+							app.overlapYStr = strconv.Itoa(int(math.Round(float64(th) * float64(oy) / 100)))
 						}
 						app.refreshPreview()
 					},
@@ -3057,6 +3107,11 @@ func (app *CutterApp) renderBatchConfigView(c *ui.Context, t nui.Theme) {
 			}
 			app.numberField(c, t, "overlap-x", "横向重叠 ("+unitLabel+")", &app.overlapXStr, -overlapStep, overlapStep, 0, maxOverlap)
 			app.numberField(c, t, "overlap-y", "纵向重叠 ("+unitLabel+")", &app.overlapYStr, -overlapStep, overlapStep, 0, maxOverlap)
+			if cfg, err := app.parseConfig(); err != nil {
+				ui.Text(c, err.Error()).TextColor(t.Error)
+			} else {
+				ui.Text(c, fmt.Sprintf("有效步进：横向 %d px，纵向 %d px", cfg.TileWidth-cfg.OverlapX, cfg.TileHeight-cfg.OverlapY)).TextColor(t.Muted)
+			}
 		} else {
 			app.numberField(c, t, "grid-rows", "等分行数", &app.gridRowsStr, -1, 1, 1, 100)
 			app.numberField(c, t, "grid-cols", "等分列数", &app.gridColsStr, -1, 1, 1, 100)

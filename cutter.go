@@ -50,6 +50,11 @@ func (p Polygon) Empty() bool {
 	return len(p) < 3
 }
 
+// fullScale 判断倍率是否为原图 100%（容忍浮点误差）。
+func fullScale(s float64) bool {
+	return s >= 0.999 && s <= 1.001
+}
+
 func (p Polygon) Contains(pt image.Point) bool {
 	if len(p) < 3 {
 		return false
@@ -147,7 +152,7 @@ func StrokeDecision(strokes []SelectionStroke, rect image.Rectangle) bool {
 
 // ScaleStrokes 把选区按尺度 sc 换算到缩放后的工作图坐标，退化矩形补足 1 像素以保证相交判定有效。
 func ScaleStrokes(strokes []SelectionStroke, sc float64) []SelectionStroke {
-	if sc >= 0.999 && sc <= 1.001 {
+	if fullScale(sc) {
 		return strokes
 	}
 	out := make([]SelectionStroke, 0, len(strokes))
@@ -498,7 +503,7 @@ func maskPolygonTile(tileImg image.Image, poly Polygon, tileOrigin image.Point, 
 // scaledTileConfig 返回按缩放系数 sc 换算后的切图配置：ROI 与多边形选区坐标同步缩放。
 // 批量切图与预估共用，保证两边口径一致。
 func scaledTileConfig(cfg TileConfig, sc float64) TileConfig {
-	if sc >= 0.999 && sc <= 1.001 {
+	if fullScale(sc) {
 		return cfg
 	}
 	scaleCfg := cfg
@@ -827,7 +832,7 @@ func saveImageFile(path string, img image.Image, format string, quality int) err
 }
 
 func scaledImageSize(width, height int, scale float64) (int, int) {
-	if scale >= 0.999 && scale <= 1.001 {
+	if fullScale(scale) {
 		return width, height
 	}
 	dstW := int(float64(width) * scale)
@@ -842,7 +847,7 @@ func scaledImageSize(width, height int, scale float64) (int, int) {
 }
 
 func downscaleImage(src image.Image, scale float64) image.Image {
-	if scale >= 0.999 && scale <= 1.001 {
+	if fullScale(scale) {
 		return src
 	}
 	srcB := src.Bounds()
@@ -1218,7 +1223,7 @@ func ExecuteStitching(
 	for _, rec := range manifest.Tiles {
 		scale := rec.Scale
 		// 旧清单未记录倍率；原尺寸附近的倍率沿用切图时的处理方式。
-		if scale == 0 || (scale >= 0.999 && scale <= 1.001) {
+		if scale == 0 || (fullScale(scale)) {
 			scale = 1
 		}
 		if scale <= 0 || math.IsNaN(scale) || math.IsInf(scale, 0) {

@@ -25,7 +25,7 @@ Choose a region, preview which tiles will be kept and export at multiple scales.
 1. Run **ImageTileCutter.exe** on Windows x64. Save the [brightfield sample](testdata/whole-well-bf.jpg) in an empty folder and drag that folder into the window. Choose a separate output folder.
 2. Open the batch tiling tool and choose a sliding window. Set the tile width and height to **512 px** and the overlap on each axis to **64 px**. The window advances 448 pixels per step.
 3. Preview the grid. Keep the scale at **100%**, select **PNG** and run the job. Review the results in the tile gallery.
-4. Keep `manifest.json` with the tiles. Open the stitching tool and select the output folder to reconstruct the field.
+4. Keep `manifest.json` with the tiles. Open the stitching tool and select the `manifest.json` file inside the output folder to reconstruct the field.
 
 The app reads PNG, JPEG, TIFF, BMP and WebP files. It writes PNG or JPEG tiles. Use PNG to preserve transparency in irregular crops.
 

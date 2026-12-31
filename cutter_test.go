@@ -313,6 +313,8 @@ func TestBatchSlicingAppliesStrokesPerFile(t *testing.T) {
 	}
 }
 
+var tileMetricsSink TileMetrics
+
 func BenchmarkComputeTileMetrics_512(b *testing.B) {
 	img := image.NewRGBA(image.Rect(0, 0, 512, 512))
 	for y := 0; y < 512; y++ {
@@ -337,8 +339,8 @@ func BenchmarkComputeTileMetrics_512(b *testing.B) {
 	}
 	b.ReportAllocs()
 	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
-		_ = computeTileMetrics(img, img.Bounds(), cfg)
+	for b.Loop() {
+		tileMetricsSink = computeTileMetrics(img, img.Bounds(), cfg)
 	}
 }
 
