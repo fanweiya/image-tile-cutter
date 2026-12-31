@@ -54,7 +54,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'git ls-files failed' }
           $unformatted = @(gofmt -l $files)
           if ($LASTEXITCODE -ne 0) { throw 'gofmt failed to parse a file' }
-          $unformatted | Set-Content .verification/unformatted.txt
+          if ($unformatted.Count -gt 0) { $unformatted | Set-Content .verification/unformatted.txt }
+          else { New-Item -ItemType File -Path .verification/unformatted.txt -Force | Out-Null }
 
       - name: Check formatting
         shell: pwsh
