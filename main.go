@@ -36,7 +36,7 @@ import (
 //go:embed icon.png
 var appIconPNG []byte
 
-const appVersion = "0.2.10"
+const appVersion = "0.2.11"
 
 // Tab identifiers
 const (
@@ -3408,6 +3408,7 @@ func (app *CutterApp) renderStitchingConfigView(c *ui.Context, t nui.Theme) {
 }
 
 func main() {
+	configureUpdates()
 	startUpdateCleanup()
 	app := &CutterApp{
 		activeTab:           TabBatchSlice,

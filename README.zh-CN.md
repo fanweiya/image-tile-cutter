@@ -72,9 +72,9 @@ go test -count=1 ./...
 go build -trimpath -ldflags "-s -w -H windowsgui" -o ImageTileCutter.exe .
 ```
 
-[main.go](main.go) 管理 MyGo 界面，[cutter.go](cutter.go) 负责切图、过滤和拼接。本地构建无需私钥。推送与版本号匹配的标签后，[发布流程](.github/workflows/release.yml) 仅在签名步骤读取 `update-signing` 环境中的项目专用 Ed25519 私钥。维护者执行 `./build.ps1 -Upload` 验签并发布到 R2。
+[main.go](main.go) 管理 MyGo 界面，[cutter.go](cutter.go) 负责切图、过滤和拼接。本地构建无需私钥。推送与版本号匹配的标签后，[发布流程](.github/workflows/release.yml) 仅在签名步骤读取 `update-signing` 环境中的项目专用 Ed25519 私钥，签署更新清单和完整包，自动发布到 GitHub Releases。
 
-旧版通过原更新地址安装 0.2.10，重启后再次检查更新，即可获取使用新密钥签名的版本。
+检查更新和下载完整包时优先直连 GitHub Releases。下载或验证失败时，依次通过 gh-proxy.com 和 gh-proxy.org 读取同一份公开文件。程序会验证清单签名，并在安装前校验完整包。旧版通过原地址获取过渡更新，安装后重启即可。
 
 通过托盘菜单的「检查更新」下载完整更新包，程序会校验 Ed25519 签名。也可以从 [Releases](https://github.com/fanweiya/image-tile-cutter/releases) 手动下载。
 

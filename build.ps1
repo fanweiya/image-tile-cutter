@@ -7,7 +7,8 @@ $app = $config.name
 $version = $config.version
 $exe = "$app.exe"
 $stem = $app.ToLowerInvariant()
-$prefix = ([Uri]$config.updates.url).Segments[-1]
+$repository = $config.updates.github
+if ($repository -notmatch '^fanweiya/[A-Za-z0-9-]+$') { throw '缺少 GitHub 发布仓库' }
 $target = Join-Path $PSScriptRoot 'build\windows-amd64'
 $work = Join-Path $PSScriptRoot '.verification\tmp'
 New-Item -ItemType Directory -Path $work -Force | Out-Null
@@ -15,19 +16,8 @@ foreach ($variable in 'TEMP','TMP','TMPDIR','GOTMPDIR') {
     [Environment]::SetEnvironmentVariable($variable, $work, 'Process')
 }
 
-# 发布机只下载并核验标签对应的签名产物，不重新编译。
 if ($Upload) {
-    if ($ForRelease) { throw '请分别执行构建和发布' }
-    $publisher = 'C:\workspace\fanweiya相关\publish_mygo_r2.py'
-    if (-not (Test-Path -LiteralPath $publisher -PathType Leaf)) { throw '缺少 R2 发布器' }
-    $inbox = Join-Path $PSScriptRoot ('.verification\release-' + [guid]::NewGuid())
-    & gh release download "v$version" --repo "fanweiya/$($prefix -replace '-v2$', '')" --dir $inbox
-    if ($LASTEXITCODE) { throw '下载签名发布包失败' }
-    & python $publisher --prefix $prefix --directory $inbox --version $version --public-key $config.updates.publicKey
-    if ($LASTEXITCODE) { throw 'R2 发布失败' }
-    New-Item -ItemType Directory -Force -Path $target | Out-Null
-    Get-ChildItem -LiteralPath $inbox -File | Copy-Item -Destination $target -Force
-    return
+    throw "请推送 v$version 标签，由 GitHub Actions 签名并发布到 $repository 的 Releases。"
 }
 
 if ($env:MYGO_UPDATER_PRIVATE_KEY -or $config.updates.privateKey) {
@@ -85,5 +75,5 @@ foreach ($line in Get-Content -LiteralPath 'CHANGELOG.md' -Encoding UTF8) {
     } elseif ($reading) { $notes.Add($line) }
 }
 if (-not ($notes -join '').Trim()) { throw '更新日志缺少当前版本' }
-$meta = @{version=$version; notes=($notes -join [char]10).Trim(); url="$($config.updates.url)/$archive"; publicKey=$config.updates.publicKey}
+$meta = @{version=$version; notes=($notes -join [char]10).Trim(); url="https://github.com/$repository/releases/download/v$version/$archive"; publicKey=$config.updates.publicKey}
 [IO.File]::WriteAllText("$out\package.json.meta", ($meta | ConvertTo-Json), [Text.UTF8Encoding]::new($false))

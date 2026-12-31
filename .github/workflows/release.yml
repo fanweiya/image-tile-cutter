@@ -6,7 +6,7 @@ on:
 
 permissions: {}
 concurrency:
-  group: release-${{ github.ref }}
+  group: signed-release
   cancel-in-progress: false
 
 jobs:
@@ -81,7 +81,7 @@ jobs:
           assert.equal('v' + version, process.env.GITHUB_REF_NAME);
           const app = process.env.GITHUB_REPOSITORY.split('/')[1].toLowerCase();
           assert.equal(archive, app.replaceAll('-', '') + '-' + version + '-windows-amd64.tar.gz');
-          assert.equal(url, 'https://pub-a10cccd3a68c4c18a5d4b3937de0dffd.r2.dev/' + app + '-v2/' + archive);
+          assert.equal(url, 'https://github.com/' + process.env.GITHUB_REPOSITORY + '/releases/download/v' + version + '/' + archive);
           assert.ok(key.subarray(32).equals(Buffer.from(publicKey, 'base64')), 'Signing key does not match this client');
           const pub = {kty: 'OKP', crv: 'Ed25519', x: key.subarray(32).toString('base64url')};
           const signer = crypto.createPrivateKey({format: 'jwk', key: {...pub, d: key.subarray(0, 32).toString('base64url')}});
@@ -96,6 +96,14 @@ jobs:
           const files = fs.readdirSync('.').sort();
           const sums = names => names.map(f => hash(f).toString('hex') + '  ' + f + '\n').join('');
           fs.writeFileSync('SHA256SUMS', sums(files.filter(f => !f.endsWith('-win64.zip'))), {flag:'wx'});
+          assert.ok(manifest.size <= 64 * 1024 * 1024);
+          manifest.sha256 = digest.toString('hex');
+          manifest.sums = fs.readFileSync('SHA256SUMS', 'utf8');
+          const proof = ['mygo-feed-v1',version,url,manifest.size,manifest.signature,manifest.date,
+                         manifest.sha256,hash('SHA256SUMS').toString('hex'),notes].join('\n');
+          manifest.feedSignature = crypto.sign(null, Buffer.from(proof), signer).toString('base64');
+          assert.ok(crypto.verify(null, Buffer.from(proof), crypto.createPublicKey(signer), Buffer.from(manifest.feedSignature,'base64')));
+          assert.ok(Buffer.byteLength(JSON.stringify(manifest,null,2)) < 1048576);
           if (app === 'nvidiadrivertool') fs.writeFileSync('SHA256SUMS.txt', sums(files), {flag:'wx'});
           fs.writeFileSync('update-windows-amd64.json', JSON.stringify(manifest, null, 2) + '\n', {flag:'wx'});
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
