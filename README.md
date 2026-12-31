@@ -72,7 +72,9 @@ go test -count=1 ./...
 go build -trimpath -ldflags "-s -w -H windowsgui" -o ImageTileCutter.exe .
 ```
 
-[main.go](main.go) handles the MyGo interface. [cutter.go](cutter.go) implements tiling, filtering and reconstruction. Maintainers use [build.ps1](build.ps1) with the MyGo CLI and a signing key. The `-Upload` option requires the release environment.
+[main.go](main.go) handles the MyGo interface. [cutter.go](cutter.go) implements tiling, filtering and reconstruction. Local builds need no signing key. A matching version tag runs the [release workflow](.github/workflows/release.yml). Only its signing step reads the project's Ed25519 key from the `update-signing` environment. Maintainers run `./build.ps1 -Upload` to verify the signed release and publish it to R2.
+
+Older installations receive 0.2.10 through their original update channel. After restarting, check for updates again to get releases signed with the new key.
 
 Check for updates from the tray menu. The app verifies the Ed25519 signature of the full update package. Manual downloads are available on [Releases](https://github.com/fanweiya/image-tile-cutter/releases).
 

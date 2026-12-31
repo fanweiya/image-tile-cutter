@@ -1,0 +1,129 @@
+name: Signed update
+
+on:
+  push:
+    tags: ['v*']
+
+permissions: {}
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.repository_owner == 'fanweiya' && github.ref_type == 'tag' && !github.event.deleted
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: 核对标签、版本和默认分支
+        shell: pwsh
+        env:
+          RELEASE_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          $cfg = Get-Content mygo.json -Raw | ConvertFrom-Json
+          if ($env:GITHUB_REF_NAME -cne "v$($cfg.version)" -or $cfg.version -notmatch '^\d+\.\d+\.\d+$') { throw '版本标签与配置不一致' }
+          $head = git rev-parse "refs/remotes/origin/$env:RELEASE_BRANCH"
+          if ($LASTEXITCODE -or $head -cne (git rev-parse HEAD)) { throw '只发布默认分支的当前提交' }
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: 检查依赖、测试和构建 Windows 完整包
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          go mod verify
+          go vet ./...
+          go test -count=1 -timeout=10m ./...
+          go install github.com/egoist/mygo/cmd/mygo@v0.10.0
+          ./build.ps1 -ForRelease
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: unsigned-${{ github.sha }}
+          path: .verification/unsigned/*
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: true
+
+  sign:
+    needs: build
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    environment: update-signing
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: unsigned-${{ github.sha }}
+          path: package
+      - name: 对完整包的 SHA-256 摘要进行 Ed25519 签名并验签
+        working-directory: package
+        shell: node {0}
+        env:
+          MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
+        run: |
+          const fs = require('node:fs');
+          const crypto = require('node:crypto');
+          const assert = require('node:assert/strict');
+          const key = Buffer.from(process.env.MYGO_UPDATER_PRIVATE_KEY, 'base64');
+          delete process.env.MYGO_UPDATER_PRIVATE_KEY;
+          assert.equal(key.length, 64, 'Invalid MyGo signing key length');
+          const {publicKey, version, url, notes} = JSON.parse(fs.readFileSync('package.json.meta', 'utf8'));
+          const archive = new URL(url).pathname.split('/').pop();
+          assert.equal('v' + version, process.env.GITHUB_REF_NAME);
+          const app = process.env.GITHUB_REPOSITORY.split('/')[1].toLowerCase();
+          assert.equal(archive, app.replaceAll('-', '') + '-' + version + '-windows-amd64.tar.gz');
+          assert.equal(url, 'https://pub-a10cccd3a68c4c18a5d4b3937de0dffd.r2.dev/' + app + '-v2/' + archive);
+          assert.ok(key.subarray(32).equals(Buffer.from(publicKey, 'base64')), 'Signing key does not match this client');
+          const pub = {kty: 'OKP', crv: 'Ed25519', x: key.subarray(32).toString('base64url')};
+          const signer = crypto.createPrivateKey({format: 'jwk', key: {...pub, d: key.subarray(0, 32).toString('base64url')}});
+          key.fill(0);
+          const hash = file => crypto.createHash('sha256').update(fs.readFileSync(file)).digest();
+          const digest = hash(archive);
+          const signature = crypto.sign(null, digest, signer);
+          assert.ok(crypto.verify(null, digest, crypto.createPublicKey({format:'jwk', key:pub}), signature));
+          const manifest = {version, notes, date: new Date().toISOString(), url,
+                            size: fs.statSync(archive).size, signature: signature.toString('base64')};
+          fs.unlinkSync('package.json.meta');
+          const files = fs.readdirSync('.').sort();
+          const sums = names => names.map(f => hash(f).toString('hex') + '  ' + f + '\n').join('');
+          fs.writeFileSync('SHA256SUMS', sums(files.filter(f => !f.endsWith('-win64.zip'))), {flag:'wx'});
+          if (app === 'nvidiadrivertool') fs.writeFileSync('SHA256SUMS.txt', sums(files), {flag:'wx'});
+          fs.writeFileSync('update-windows-amd64.json', JSON.stringify(manifest, null, 2) + '\n', {flag:'wx'});
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: signed-${{ github.sha }}
+          path: package/*
+          if-no-files-found: error
+          retention-days: 5
+          overwrite: true
+
+  publish:
+    needs: sign
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: signed-${{ github.sha }}
+          path: package
+      - name: 发布已验签的同一批文件
+        working-directory: package
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha256sum -c SHA256SUMS
+          if test -f SHA256SUMS.txt; then sha256sum -c SHA256SUMS.txt; fi
+          jq -er .notes update-windows-amd64.json > "$RUNNER_TEMP/release-notes.md"
+          gh release create "$GITHUB_REF_NAME" ./* --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "$GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/release-notes.md"

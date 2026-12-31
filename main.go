@@ -36,7 +36,7 @@ import (
 //go:embed icon.png
 var appIconPNG []byte
 
-const appVersion = "0.2.9"
+const appVersion = "0.2.10"
 
 // Tab identifiers
 const (
