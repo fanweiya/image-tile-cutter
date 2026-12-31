@@ -47,11 +47,19 @@ jobs:
       - name: Verify modules
         run: go mod verify
 
+      - name: List unformatted Go files
+        shell: pwsh
+        run: |
+          $files = @(git ls-files '*.go')
+          if ($LASTEXITCODE -ne 0) { throw 'git ls-files failed' }
+          $unformatted = @(gofmt -l $files)
+          if ($LASTEXITCODE -ne 0) { throw 'gofmt failed to parse a file' }
+          $unformatted | Set-Content .verification/unformatted.txt
+
       - name: Check formatting
         shell: pwsh
         run: |
-          $unformatted = @(gofmt -l (git ls-files '*.go'))
-          if ($LASTEXITCODE -ne 0) { throw 'gofmt failed' }
+          $unformatted = @(Get-Content .verification/unformatted.txt | Where-Object { $_ })
           if ($unformatted.Count -gt 0) { throw "Run gofmt on: $($unformatted -join ', ')" }
 
       - name: Vet
@@ -117,16 +125,20 @@ jobs:
               return json.loads(subprocess.check_output(["gh", "api", base + path]))
 
           def check():
+              last = "no attempt made"
               for i in range(4):
                   if i:
                       time.sleep(3)
                   data = api(f"/actions/runs/{run}/attempts/{attempt}/jobs?per_page=100")
                   jobs = [j for j in data["jobs"] if j["labels"] == ["windows-latest"]]
                   if data["total_count"] != len(data["jobs"]) or len(jobs) != 1:
+                      last = f"attempt {i + 1}: {len(jobs)} windows-latest job(s) of {data['total_count']} total"
                       continue
                   job, = jobs
                   if (str(job["run_id"]) != run or str(job["run_attempt"]) != attempt or
                           job["head_sha"] != env["GITHUB_SHA"] or job["status"] != "completed"):
+                      last = (f"attempt {i + 1}: job status={job['status']} conclusion={job.get('conclusion')} "
+                              f"run={job['run_id']}/{job['run_attempt']} sha={job['head_sha']}")
                       continue
                   if job["conclusion"] == "success":
                       print("GitHub Windows build passed.")
@@ -135,13 +147,15 @@ jobs:
                           job["runner_name"] or job["steps"] != []):
                       raise SystemExit("GitHub Windows job started or was cancelled. See its log.")
                   notes = api(f"/check-runs/{job['id']}/annotations?per_page=100")
+                  last = f"attempt {i + 1}: {len(notes)} annotation(s), first={notes[0]['message'][:120] if notes else None!r}"
                   if (len(notes) == 1 and notes[0]["annotation_level"] == "failure" and
                           notes[0]["message"].strip() == reason):
                       with open(env["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
                           print("fallback=yes", file=out)
                       print("Confirmed billing refusal before runner assignment.")
                       return
-              raise SystemExit("Could not confirm a pre-start billing refusal. Local build blocked.")
+              raise SystemExit("Could not confirm a pre-start billing refusal. Local build blocked. "
+                               f"Last observation: {last}")
 
           check()
 
