@@ -117,6 +117,23 @@ func (s *releaseSource) fetch(ctx context.Context, link string, limit int64, tim
 	return b, nil
 }
 
+// compareVersion 比较两个 x.y.z 版本，a<b 返回 -1，相等 0，a>b 返回 1。
+// 调用前版本格式已由 releaseVersion 校验。
+func compareVersion(a, b string) int {
+	pa, pb := strings.Split(a, "."), strings.Split(b, ".")
+	for i := range pa {
+		na, _ := strconv.Atoi(pa[i])
+		nb, _ := strconv.Atoi(pb[i])
+		if na != nb {
+			if na < nb {
+				return -1
+			}
+			return 1
+		}
+	}
+	return 0
+}
+
 func (s *releaseSource) verifiedManifest(b []byte) (releaseManifest, error) {
 	var m releaseManifest
 	if err := json.Unmarshal(b, &m); err != nil {
@@ -126,8 +143,18 @@ func (s *releaseSource) verifiedManifest(b []byte) (releaseManifest, error) {
 		m.Size <= 0 || m.Size > maxPackage || strings.ContainsAny(m.Date, "\r\n") {
 		return m, errors.New("更新清单版本、地址或大小无效")
 	}
-	if _, err := time.Parse(time.RFC3339, m.Date); err != nil {
+	date, err := time.Parse(time.RFC3339, m.Date)
+	if err != nil {
 		return m, err
+	}
+	// 防代理回放旧清单：版本只升不降，低于当前版本的一律拒绝；
+	// 日期不许来自未来（容忍一天时钟偏差），旧清单靠版本检查挡住，
+	// 不设过期窗，免得长期无新版时正常更新也被拒。
+	if compareVersion(m.Version, appVersion) < 0 {
+		return m, errors.New("更新清单版本低于当前版本，疑似回放旧清单")
+	}
+	if date.After(time.Now().Add(24 * time.Hour)) {
+		return m, errors.New("更新清单日期来自未来")
 	}
 	digest, err := hex.DecodeString(m.SHA256)
 	if err != nil || len(digest) != sha256.Size {

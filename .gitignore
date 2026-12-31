@@ -13,3 +13,4 @@ roi_crops/
 
 # 本地用户配置
 config.json
+.codegraph/

@@ -102,3 +102,41 @@ func TestPublishedReleaseRoutes(t *testing.T) {
 		})
 	}
 }
+
+// 清单新鲜度：旧版本回放与未来日期必须拒绝，同版与新版放行。
+func TestVerifiedManifestFreshness(t *testing.T) {
+	pub, priv, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &releaseSource{github: "https://github.com/fanweiya/image-tile-cutter/releases/", stem: "imagetilecutter", key: pub}
+	build := func(version string, date time.Time) []byte {
+		digest := sha256.Sum256([]byte("pkg"))
+		m := releaseManifest{
+			Version: version, Date: date.UTC().Format(time.RFC3339),
+			URL: s.archiveURL(version), Size: 3,
+			Signature: base64.StdEncoding.EncodeToString(ed25519.Sign(priv, digest[:])),
+			SHA256:    fmt.Sprintf("%x", digest),
+		}
+		proof := "mygo-feed-v1\n" + m.Version + "\n" + m.URL + "\n3\n" + m.Signature + "\n" + m.Date + "\n" + m.SHA256 + "\n" + fmt.Sprintf("%x", sha256.Sum256(nil)) + "\n"
+		m.FeedSignature = base64.StdEncoding.EncodeToString(ed25519.Sign(priv, []byte(proof)))
+		b, _ := json.Marshal(m)
+		return b
+	}
+	now := time.Now()
+	if _, err := s.verifiedManifest(build(appVersion, now)); err != nil {
+		t.Fatalf("同版清单应放行：%v", err)
+	}
+	if _, err := s.verifiedManifest(build("99.0.0", now)); err != nil {
+		t.Fatalf("新版清单应放行：%v", err)
+	}
+	if _, err := s.verifiedManifest(build("0.0.1", now)); err == nil {
+		t.Fatal("旧版本回放应拒绝")
+	}
+	if _, err := s.verifiedManifest(build(appVersion, now.Add(48*time.Hour))); err == nil {
+		t.Fatal("未来日期应拒绝")
+	}
+	if compareVersion("0.2.10", "0.2.9") != 1 || compareVersion("0.2.9", "0.2.10") != -1 || compareVersion("1.0.0", "1.0.0") != 0 {
+		t.Fatal("compareVersion 结果错误")
+	}
+}
