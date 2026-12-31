@@ -3,6 +3,7 @@ name: Signed update
 on:
   push:
     tags: ['v*']
+  workflow_dispatch: # 仅验证打包，不签名、不发布
 
 permissions: {}
 concurrency:
@@ -11,12 +12,19 @@ concurrency:
 
 jobs:
   build:
-    if: github.repository_owner == 'fanweiya' && github.ref_type == 'tag' && !github.event.deleted
+    if: github.repository == 'fanweiya/image-tile-cutter' && ((github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && !github.event.deleted) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master'))
+    continue-on-error: true
     runs-on: windows-latest
     permissions:
       contents: read
     timeout-minutes: 30
-    steps:
+    steps: &release-steps
+      - name: Recheck the hosted refusal before checkout
+        if: runner.environment == 'self-hosted'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: C:\ci-tools\verify-billing.ps1
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
@@ -27,7 +35,7 @@ jobs:
           RELEASE_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           $cfg = Get-Content mygo.json -Raw | ConvertFrom-Json
-          if ($env:GITHUB_REF_NAME -cne "v$($cfg.version)" -or $cfg.version -notmatch '^\d+\.\d+\.\d+$') { throw '版本标签与配置不一致' }
+          if ($cfg.version -notmatch '^\d+\.\d+\.\d+$' -or ($env:GITHUB_EVENT_NAME -eq 'push' -and $env:GITHUB_REF_NAME -cne "v$($cfg.version)")) { throw '版本标签与配置不一致' }
           $head = git rev-parse "refs/remotes/origin/$env:RELEASE_BRANCH"
           if ($LASTEXITCODE -or $head -cne (git rev-parse HEAD)) { throw '只发布默认分支的当前提交' }
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
@@ -42,27 +50,55 @@ jobs:
           go mod verify
           go vet ./...
           go test -count=1 -timeout=10m ./...
+          $env:GOBIN = Join-Path $env:RUNNER_TEMP 'go-bin'
+          $env:PATH = "$env:GOBIN;$env:PATH"
           go install github.com/egoist/mygo/cmd/mygo@v0.10.0
           ./build.ps1 -ForRelease
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: unsigned-${{ github.sha }}
+          name: unsigned-${{ github.sha }}-${{ github.run_attempt }}
           path: .verification/unsigned/*
           include-hidden-files: true
           if-no-files-found: error
           retention-days: 1
           overwrite: true
 
-  sign:
+  verify:
+    name: Verify Windows
     needs: build
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    if: >-
+      !cancelled() && github.repository == 'fanweiya/image-tile-cutter' && ((github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && !github.event.deleted) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master'))
+    permissions:
+      actions: read
+      checks: read
+    uses: ./.github/workflows/windows-result.yml
+
+  release240:
+    name: Build release on 240
+    needs: verify
+    if: needs.verify.outputs.route == 'ci240' && github.repository == 'fanweiya/image-tile-cutter' && ((github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && !github.event.deleted) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master'))
+    runs-on: ci240-winpub-tile
+    timeout-minutes: 55
+    permissions:
+      actions: read
+      checks: read
+      contents: read
+    steps: *release-steps
+
+  sign:
+    needs: [build, verify, release240]
+    if: >-
+      !cancelled() && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && !github.event.deleted &&
+      needs.verify.result == 'success' &&
+      ((needs.verify.outputs.route == 'hosted' && needs.build.result == 'success' && needs.release240.result == 'skipped') ||
+       (needs.verify.outputs.route == 'ci240' && needs.release240.result == 'success'))
     environment: update-signing
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          name: unsigned-${{ github.sha }}
+          name: unsigned-${{ github.sha }}-${{ github.run_attempt }}
           path: package
       - name: 对完整包的 SHA-256 摘要进行 Ed25519 签名并验签
         working-directory: package
@@ -108,7 +144,7 @@ jobs:
           fs.writeFileSync('update-windows-amd64.json', JSON.stringify(manifest, null, 2) + '\n', {flag:'wx'});
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: signed-${{ github.sha }}
+          name: signed-${{ github.sha }}-${{ github.run_attempt }}
           path: package/*
           if-no-files-found: error
           retention-days: 5
@@ -116,6 +152,7 @@ jobs:
 
   publish:
     needs: sign
+    if: "!cancelled() && needs.sign.result == 'success' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')"
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -123,7 +160,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          name: signed-${{ github.sha }}
+          name: signed-${{ github.sha }}-${{ github.run_attempt }}
           path: package
       - name: 发布已验签的同一批文件
         working-directory: package
