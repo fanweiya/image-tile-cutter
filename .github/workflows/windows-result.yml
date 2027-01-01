@@ -21,57 +21,34 @@ jobs:
     steps:
       - name: Check the current attempt before allowing a local build
         id: inspect
-        shell: python
+        shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          import json
-          import os
-          import re
-          import urllib.request
-          import time
-
-          env = os.environ
-          base = "repos/" + env["GITHUB_REPOSITORY"]
-          run = env["GITHUB_RUN_ID"]
-          attempt = env["GITHUB_RUN_ATTEMPT"]
-          quota = re.compile(r"(?i)^the job was not started because (?:you(?: have|'ve) (?:exhausted|used (?:up )?all (?:of )?|exceeded|reached) *(?:your |the )?(?:included |monthly |github actions |free |hosted |windows )*(?:minutes?|quota|(?:minutes?|spending) (?:limit|quota)|budget)|(?:your |the )?(?:included |monthly |github actions |free |hosted |windows )*(?:minutes?|quota|(?:minutes?|spending) (?:limit|quota)|budget) (?:has |have |is |are )(?:been )?(?:exhausted|used up|exceeded|reached))(?:\.|$)")
-
-          def api(path):
-              req = urllib.request.Request(
-                  env.get("GITHUB_API_URL", "https://api.github.com") + "/" + base + path,
-                  headers={"Authorization": "Bearer " + env["GH_TOKEN"],
-                           "Accept": "application/vnd.github+json"})
-              with urllib.request.urlopen(req, timeout=30) as resp:
-                  return json.loads(resp.read())
-
-          def route():
-              for delay in (0, 3, 6, 9):
-                  time.sleep(delay)
-                  data = api(f"/actions/runs/{run}/attempts/{attempt}/jobs?per_page=100")
-                  jobs = [j for j in data["jobs"] if j["labels"] == ["windows-latest"]]
-                  if data["total_count"] != len(data["jobs"]) or len(jobs) != 1:
-                      continue
-                  job, = jobs
-                  if (str(job["run_id"]) != run or str(job["run_attempt"]) != attempt or
-                          job["head_sha"] != env["GITHUB_SHA"] or job["status"] != "completed"):
-                      continue
-                  if job["conclusion"] == "success":
-                      if not job["steps"] or any(s["conclusion"] not in ("success", "skipped") for s in job["steps"]):
-                          raise SystemExit("Incomplete or failed Windows steps.")
-                      return "hosted"
-                  if (job["conclusion"] != "failure" or job["runner_id"] != 0 or
-                          job["runner_name"] or job["steps"] != []):
-                      raise SystemExit("Windows started or was cancelled. See its log.")
-                  notes = api(f"/check-runs/{job['id']}/annotations?per_page=100")
-                  if (len(notes) == 1 and notes[0]["annotation_level"] == "failure" and
-                          quota.match(notes[0]["message"].strip())):
-                      return "ci240"
-                  if notes:
-                      raise SystemExit("No explicit quota exhaustion. Check GitHub billing and the job annotation.")
-              raise SystemExit("Could not verify the hosted Windows result. Local build blocked.")
-
-          selected = route()
-          print("Windows build route:", selected)
-          with open(env["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
-              print("route=" + selected, file=out)
+          $ErrorActionPreference = 'Stop'
+          $base = "repos/$env:GITHUB_REPOSITORY"
+          $run = $env:GITHUB_RUN_ID; $attempt = $env:GITHUB_RUN_ATTEMPT
+          $quota = [regex]'(?i)^the job was not started because (?:you(?: have|'ve) (?:exhausted|used (?:up )?all (?:of )?|exceeded|reached) *(?:your |the )?(?:included |monthly |github actions |free |hosted |windows )*(?:minutes?|quota|(?:minutes?|spending) (?:limit|quota)|budget)|(?:your |the )?(?:included |monthly |github actions |free |hosted |windows )*(?:minutes?|quota|(?:minutes?|spending) (?:limit|quota)|budget) (?:has |have |is |are )(?:been )?(?:exhausted|used up|exceeded|reached))(?:\.|$)'
+          function Api($path) {
+            Invoke-RestMethod -Uri "$env:GITHUB_API_URL/$base$path" -Headers @{ Authorization = "Bearer $env:GH_TOKEN"; Accept = 'application/vnd.github+json' }
+          }
+          $route = $null
+          foreach ($delay in 0,3,6,9) {
+            Start-Sleep -Seconds $delay
+            $data = Api "/actions/runs/$run/attempts/$attempt/jobs?per_page=100"
+            $jobs = @($data.jobs | Where-Object { @($_.labels) -join ',' -eq 'windows-latest' })
+            if ($data.total_count -ne @($data.jobs).Count -or $jobs.Count -ne 1) { continue }
+            $job = $jobs[0]
+            if ("$($job.run_id)" -ne $run -or "$($job.run_attempt)" -ne $attempt -or $job.head_sha -ne $env:GITHUB_SHA -or $job.status -ne 'completed') { continue }
+            if ($job.conclusion -eq 'success') {
+              if (-not $job.steps -or @($job.steps | Where-Object { $_.conclusion -notin 'success','skipped' }).Count) { throw 'Incomplete or failed hosted steps.' }
+              $route = 'hosted'; break
+            }
+            if ($job.conclusion -ne 'failure' -or $job.runner_id -ne 0 -or $job.runner_name -or @($job.steps).Count -ne 0) { throw 'Hosted job started or was cancelled. See its log.' }
+            $notes = @(Api "/check-runs/$($job.id)/annotations?per_page=100")
+            if ($notes.Count -eq 1 -and $notes[0].annotation_level -eq 'failure' -and $quota.IsMatch($notes[0].message.Trim())) { $route = 'ci240'; break }
+            if ($notes.Count) { throw 'No explicit quota exhaustion. Check GitHub billing and the job annotation.' }
+          }
+          if (-not $route) { throw 'Could not verify the hosted result. Local build blocked.' }
+          Write-Host "Hosted build route: $route"
+          "route=$route" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
