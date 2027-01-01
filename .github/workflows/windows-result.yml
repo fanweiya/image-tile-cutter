@@ -14,7 +14,7 @@ permissions:
 jobs:
   check:
     name: Verify hosted Windows result
-    runs-on: ubuntu-latest
+    runs-on: ci240-winpub-tile
     timeout-minutes: 3
     outputs:
       route: ${{ steps.inspect.outputs.route }}
@@ -28,7 +28,7 @@ jobs:
           import json
           import os
           import re
-          import subprocess
+          import urllib.request
           import time
 
           env = os.environ
@@ -38,7 +38,12 @@ jobs:
           quota = re.compile(r"(?i)^the job was not started because (?:you(?: have|'ve) (?:exhausted|used (?:up )?all (?:of )?|exceeded|reached) *(?:your |the )?(?:included |monthly |github actions |free |hosted |windows )*(?:minutes?|quota|(?:minutes?|spending) (?:limit|quota)|budget)|(?:your |the )?(?:included |monthly |github actions |free |hosted |windows )*(?:minutes?|quota|(?:minutes?|spending) (?:limit|quota)|budget) (?:has |have |is |are )(?:been )?(?:exhausted|used up|exceeded|reached))(?:\.|$)")
 
           def api(path):
-              return json.loads(subprocess.check_output(["gh", "api", base + path]))
+              req = urllib.request.Request(
+                  env.get("GITHUB_API_URL", "https://api.github.com") + "/" + base + path,
+                  headers={"Authorization": "Bearer " + env["GH_TOKEN"],
+                           "Accept": "application/vnd.github+json"})
+              with urllib.request.urlopen(req, timeout=30) as resp:
+                  return json.loads(resp.read())
 
           def route():
               for delay in (0, 3, 6, 9):
