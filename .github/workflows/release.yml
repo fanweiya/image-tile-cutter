@@ -72,6 +72,7 @@ jobs:
     permissions:
       actions: read
       checks: read
+    continue-on-error: true
     uses: ./.github/workflows/windows-result.yml
 
   release240:
@@ -90,8 +91,7 @@ jobs:
     needs: [build, verify, release240]
     if: >-
       !cancelled() && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && !github.event.deleted &&
-      needs.verify.result == 'success' &&
-      ((needs.verify.outputs.route == 'hosted' && needs.build.result == 'success' && needs.release240.result == 'skipped') ||
+      ((needs.verify.outputs.route != 'ci240' && needs.build.result == 'success' && needs.release240.result == 'skipped') ||
        (needs.verify.outputs.route == 'ci240' && needs.release240.result == 'success'))
     environment: update-signing
     runs-on: ubuntu-latest

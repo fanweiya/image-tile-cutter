@@ -78,6 +78,8 @@ The updater tries GitHub Releases directly, then gh-proxy.com and gh-proxy.org f
 
 Check for updates from the tray menu. The app verifies the Ed25519 signature of the full update package. Manual downloads are available on [Releases](https://github.com/fanweiya/image-tile-cutter/releases).
 
+CI quota routing: spending limit/budget 耗尽属额度耗尽、切 240；付款失败/卡异常不切；判定失败/超时默认 route=hosted，不挂发布链。
+
 ## License
 
 [MIT](LICENSE)
