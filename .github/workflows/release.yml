@@ -72,7 +72,6 @@ jobs:
     permissions:
       actions: read
       checks: read
-    continue-on-error: true
     uses: ./.github/workflows/windows-result.yml
 
   release240:
