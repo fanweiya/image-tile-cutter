@@ -12,6 +12,7 @@ concurrency:
 
 jobs:
   build:
+    name: Windows release build
     if: github.repository == 'fanweiya/image-tile-cutter' && ((github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && !github.event.deleted) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master'))
     continue-on-error: true
     runs-on: windows-latest

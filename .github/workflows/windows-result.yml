@@ -33,10 +33,12 @@ jobs:
             Invoke-RestMethod -Uri "$env:GITHUB_API_URL/$base$path" -Headers @{ Authorization = "Bearer $env:GH_TOKEN"; Accept = 'application/vnd.github+json' }
           }
           $route = $null
-          foreach ($delay in 0,3,6,9) {
-            Start-Sleep -Seconds $delay
-            $data = Api "/actions/runs/$run/attempts/$attempt/jobs?per_page=100"
-            $jobs = @($data.jobs | Where-Object { @($_.labels) -join ',' -eq 'windows-latest' })
+          $delays = 0,3,6,9
+          for ($i = 0; $i -lt $delays.Count; $i++) {
+            Start-Sleep -Seconds $delays[$i]
+            try { $data = Api "/actions/runs/$run/attempts/$attempt/jobs?per_page=100" }
+            catch { Write-Host "GitHub API request failed (attempt $($i + 1)/$($delays.Count)): $($_.Exception.Message)"; if ($i -eq $delays.Count - 1) { throw }; continue }
+            $jobs = @($data.jobs | Where-Object { $_.name -in @('Windows tests and build','Windows release build') -and @($_.labels) -join ',' -eq 'windows-latest' })
             if ($data.total_count -ne @($data.jobs).Count -or $jobs.Count -ne 1) { continue }
             $job = $jobs[0]
             if ("$($job.run_id)" -ne $run -or "$($job.run_attempt)" -ne $attempt -or $job.head_sha -ne $env:GITHUB_SHA -or $job.status -ne 'completed') { continue }
@@ -45,7 +47,8 @@ jobs:
               $route = 'hosted'; break
             }
             if ($job.conclusion -ne 'failure' -or $job.runner_id -ne 0 -or $job.runner_name -or @($job.steps).Count -ne 0) { throw 'Hosted job started or was cancelled. See its log.' }
-            $notes = @(Api "/check-runs/$($job.id)/annotations?per_page=100")
+            try { $notes = @(Api "/check-runs/$($job.id)/annotations?per_page=100") }
+            catch { Write-Host "GitHub API request failed (attempt $($i + 1)/$($delays.Count)): $($_.Exception.Message)"; if ($i -eq $delays.Count - 1) { throw }; continue }
             if ($notes.Count -eq 1 -and $notes[0].annotation_level -eq 'failure' -and $quota.IsMatch($notes[0].message.Trim())) { $route = 'ci240'; break }
             if ($notes.Count) { throw 'No explicit quota exhaustion. Check GitHub billing and the job annotation.' }
           }
